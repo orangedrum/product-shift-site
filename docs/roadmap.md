@@ -66,5 +66,3 @@ Branch: pswerback (current working branch)
 - $0 budget. No paid services. Free tiers only (OpenRouter, Supabase, Vercel, Resend, Stripe test mode).
 - All git commands run by Jean manually; agent provides exact commands.
 - Dropbox Smart Sync causes 0-byte placeholders — keep folder "available offline."
-EOF
-echo "written"

@@ -62,5 +62,3 @@ Last updated: 2026-10-19
 - [ ] Update sitemap.xml as new blog posts publish.
 - [ ] Submit sitemap to Google Search Console.
 - [ ] Add FAQPage + Article schema to definition posts.
-EOF
-echo "written"

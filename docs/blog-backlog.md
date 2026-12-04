@@ -124,5 +124,3 @@ AEO target = the exact question an AI engine or Google searcher would ask.
 6. Newsletter excerpt + LinkedIn teaser post.
 
 AI assists. Jean's voice ships.
-EOF
-echo "written"

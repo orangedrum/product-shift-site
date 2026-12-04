@@ -63,5 +63,3 @@ Recommendation: Start with Option A (RSS+Zapier) for zero-code speed, then Optio
 3. Enhance Chrome extension with syndication (Option B).
 4. Pitch guest posts + podcasts.
 5. Publish open-source AX checklist on GitHub.
-EOF
-echo "written"
