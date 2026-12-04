@@ -651,7 +651,22 @@ const CareerAdmin: React.FC = () => {
            setSidekickMessages(prev => [...prev, { sender: 'bot', text: `💡 I've sculpted new strategic points based on User Mirror to fill your gaps. Check the Review Queue!` }]);
         }
         if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
-          setPitchPreview(prev => ({ ...data.updatedResume, id: prev?.id }));
+          // CTO FIX: MERGE, never blank — an empty/partial AI rewrite must not destroy the draft
+          setPitchPreview(prev => {
+            if (!prev) {
+              return data.updatedResume.assets.length > 0 ? data.updatedResume : null;
+            }
+            return {
+              ...data.updatedResume,
+              assets: data.updatedResume.assets.length > 0 ? data.updatedResume.assets : prev.assets,
+              strategicHook: data.updatedResume.strategicHook || prev.strategicHook,
+              targetTitle: data.updatedResume.targetTitle || prev.targetTitle,
+              mappedTitle: data.updatedResume.mappedTitle || prev.mappedTitle,
+              coverLetter: data.updatedResume.coverLetter || prev.coverLetter,
+              jdCompany: data.updatedResume.jdCompany || prev.jdCompany,
+              id: prev.id
+            };
+          });
           setSidekickMessages(prev => [...prev, { sender: 'bot', text: `✨ I've recalibrated your resume and cover letter drafts to reflect the '${userMsg}' direction. You can see the live changes in the Brag Engine preview.` }]);
         }
       }

@@ -3,12 +3,23 @@ import { delay } from './services';
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
 // Free, open-weights models on OpenRouter, ordered by preference.
-// All are multimodal (vision-capable) where noted.
+// Provider diversity matters: two models on the same provider share one rate-limit pool
+// (both Google Gemmas live on Google AI Studio's shared pool — when it 429s, both die).
 const FREE_MODELS = [
   'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
   'google/gemma-4-31b-it:free',
-  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'baidu/ernie-5.5-flash-preview:free',
+  'recursive/flint-latest:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'openrouter/free',
+];
+
+// Vision-capable subset (used when a screenshot is attached)
+const VISION_MODELS = [
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-31b-it:free',
 ];
 
 interface OpenRouterMessage {
@@ -32,7 +43,7 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
       model,
       messages,
       temperature: 0.7,
-      max_tokens: 4096,
+      max_tokens: 8192, // pitch/selection JSON can exceed 4096 tokens; truncation = unparseable JSON
     }),
   });
 
@@ -66,36 +77,55 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
 
   const textOnlyMessages: OpenRouterMessage[] = [{ role: 'user', content: prompt }];
 
+  // Retryable: rate limits clear "shortly" (per OpenRouter), busy pools and empty
+  // completions (reasoning models burning max_tokens) are also worth a second shot.
+  const isRetryable = (msg: string) =>
+    msg.includes('429') || msg.includes('503') || msg.includes('500') || msg.includes('no content');
+
   let lastError: any = null;
   const errorLog: string[] = [];
-  for (const model of FREE_MODELS) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const result = await openrouterChat(messages, model);
-        console.log(`✅ OpenRouter model '${model}' succeeded.`);
-        return result;
-      } catch (error: any) {
-        lastError = error;
-        errorLog.push(`${model}: ${error.message}`);
-        console.log(`Model '${model}' failed: ${error.message}`);
-        if (error.message.includes('429') || error.message.includes('503')) {
-          const waitTime = 500 * Math.pow(2, attempt);
-          console.log(`[AI Service] Rate limited/busy. Waiting ${waitTime}ms before retry.`);
-          await delay(waitTime);
-          continue;
+  const modelsToTry = screenshot ? VISION_MODELS : FREE_MODELS;
+
+  // Two passes across the chain: a 429 from one provider usually clears within seconds.
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) {
+      console.log('[AI Service] Pass 1 exhausted all models — waiting 4s then retrying chain.');
+      await delay(4000);
+    }
+    for (const model of modelsToTry) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const result = await openrouterChat(messages, model);
+          console.log(`✅ OpenRouter model '${model}' succeeded on pass ${pass + 1}.`);
+          return result;
+        } catch (error: any) {
+          lastError = error;
+          // Truncate: OpenRouter 429 bodies are huge JSON blobs — keep logs/chat readable
+          const shortMsg = String(error.message).substring(0, 220);
+          errorLog.push(`${model}: ${shortMsg}`);
+          console.log(`Model '${model}' failed (attempt ${attempt + 1}): ${shortMsg}`);
+          if (isRetryable(shortMsg) && attempt < 2) {
+            const waitTime = 1500 * (attempt + 1); // 1.5s, then 3s
+            console.log(`[AI Service] Retryable error. Waiting ${waitTime}ms before retry.`);
+            await delay(waitTime);
+            continue;
+          }
+          break; // non-retryable for this model — move to the next one
         }
-        break;
       }
     }
   }
 
+  // Vision fell back: retry text-only across the full chain before giving up
   if (screenshot) {
-    try {
-      console.log('[AI Service] Vision failed; falling back to text-only.');
-      return await openrouterChat(textOnlyMessages, FREE_MODELS[0]);
-    } catch (e: any) {
-      lastError = e;
-      errorLog.push(`vision-fallback: ${e.message}`);
+    for (const model of FREE_MODELS) {
+      try {
+        console.log(`[AI Service] Vision failed; trying text-only via '${model}'.`);
+        return await openrouterChat(textOnlyMessages, model);
+      } catch (e: any) {
+        lastError = e;
+        errorLog.push(`vision-fallback/${model}: ${String(e.message).substring(0, 220)}`);
+      }
     }
   }
 

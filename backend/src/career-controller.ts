@@ -129,13 +129,17 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
   console.log(`🎯 [PITCH GEN] Request — url: ${jdUrl || 'none'}, pastedText: ${!!jdText}, currentAssets: ${currentResume?.assets?.length || 0}`);
   if (!jdUrl && !jdText) return res.status(400).json({ error: 'Provide a JD URL or paste the JD text.' });
 
+  // Stage tracker: if anything throws, we report exactly which stage failed (also logged for Vercel)
+  let stage = 'validate-input';
   try {
     // 1. Obtain the Job Description (URL scrape OR direct paste — paste bypasses fragile job-board JS)
     let jdFull = '';
     let scrapedTitle = '';
     if (jdText && jdText.trim()) {
+      stage = 'accept-pasted-jd';
       jdFull = `Title: (pasted directly by user)\n\nDescription: ${jdText.trim()}`;
     } else {
+      stage = 'scrape-jd';
       const jdData = await scrapeUrl(jdUrl);
       scrapedTitle = (jdData.title || '').trim();
       const body = (jdData.bodyText || '').trim();
@@ -150,6 +154,7 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     }
 
     // 2. Fetch all Career Assets
+    stage = 'fetch-library';
     const { data: assets } = await supabase.from('career_assets').select('*');
     if (!assets || assets.length === 0) {
       return res.status(404).json({ error: 'Library is empty. Please ingest assets first.' });
@@ -173,14 +178,17 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       - Do NOT map emerging roles (e.g., 'AI Agent Lead') to time periods before those roles existed (pre-2023).
 
       AVAILABLE ASSETS:
-      ${assets.map(a => `
+      ${assets.map(a => {
+        const desc = (Array.isArray(a.description) ? a.description.join(' ') : (a.description || '')).substring(0, 400);
+        return `
         ID: ${a.id} 
         Type: ${a.type} 
         Title: ${a.title} 
         Company: ${a.company} 
         Foundational: ${!!a.is_foundational}
-        Metrics: ${a.roi_metrics?.join(', ')}
-        Description: ${Array.isArray(a.description) ? a.description.join(' ') : (a.description || '')}`).join('\n')}
+        Metrics: ${(a.roi_metrics || []).slice(0, 5).join(', ')}
+        Description: ${desc}`;
+      }).join('\n')}
 
       TASK:
       1. DEEP DIVE MAPPING: Select EVERY asset from the library that correlates to a direct requirement, an implied expectation, or a specific technical skill in the JD.
@@ -214,10 +222,12 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       - Omit all dates/years from titles/descriptions to prevent bias.
     `;
 
+    stage = 'ai-selection';
     const aiResponse = await generateContentWithFallback(prompt);
     const jsonMatch = aiResponse.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('AI failed to select assets');
+    if (!jsonMatch) throw new Error('AI returned no JSON — model output was empty or unparseable');
     
+    stage = 'parse-selection-json';
     const { strategicWorkHistoryIds, foundationalWorkHistoryIds, otherSelectedIds, trimmedDescriptions, mappedTitle, strategicReasoning, gapAnalysis, jdTitle, jdCompany } = JSON.parse(jsonMatch[0]);
     
     const sIds = strategicWorkHistoryIds || [];
@@ -247,10 +257,11 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
 
     // Generate strings of the actual data to ground the summary and cover letter
     const curatedAssetContext = finalPitch
-      .map(a => `[${a.type.toUpperCase()}] ${a.title} @ ${a.company}: ${Array.isArray(a.description) ? a.description.join(' ') : (a.description || '')} (Metrics: ${a.roi_metrics?.join(', ') || 'N/A'})`)
+      .map(a => `[${a.type.toUpperCase()}] ${a.title} @ ${a.company}: ${(Array.isArray(a.description) ? a.description.join(' ') : (a.description || '')).substring(0, 350)} (Metrics: ${(a.roi_metrics || []).slice(0, 4).join(', ') || 'N/A'})`)
       .join('\n');
 
     // 4. Generate AI Professional Summary
+    stage = 'ai-summary';
     const summaryPrompt = `
       USER IDENTITY: Jean Kaluza (she/her)
       TARGET JD: ${jdFull}
@@ -267,6 +278,7 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     const strategicHook = await generateContentWithFallback(summaryPrompt);
 
     // 5. Generate AI Cover Letter
+    stage = 'ai-cover-letter';
     const clPrompt = `
       USER IDENTITY: Jean Kaluza (she/her)
       TARGET JD: ${jdFull}
@@ -294,8 +306,9 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       }
     });
   } catch (e: any) {
-    console.error('❌ [PITCH GENERATION ERROR]:', e);
-    res.status(500).json({ error: 'Pitch generation failed', details: e.message });
+    // Stage label tells us exactly where it died (also lands in Vercel function logs)
+    console.error(`❌ [PITCH GENERATION ERROR] stage=${stage}:`, e?.message, e?.stack || '');
+    res.status(500).json({ error: `Pitch generation failed at stage: ${stage}`, details: `[${stage}] ${e.message}` });
   }
 };
 
@@ -328,18 +341,25 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
     // the database. This stops hallucinated/dropped bullets and the lost is_foundational
     // flag (see .ai-rules.md §12) that made the three entry points fight each other.
     if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
-      data.updatedResume.assets = data.updatedResume.assets.map((a: any) => {
-        const dbAsset = a && a.id ? libraryById.get(a.id) : null;
-        if (dbAsset) {
-          return {
-            ...dbAsset,
-            is_foundational: !!dbAsset.is_foundational, // library tag is ground truth for tiering
-            description: Array.isArray(dbAsset.description) ? dbAsset.description : []
-          };
-        }
-        return a; // brand-new asset not yet in the library (goes through the Review Queue)
-      });
-      console.log(`🛡️ [SIDEKICK] Hydrated ${data.updatedResume.assets.length} draft assets from DB truth.`);
+      // CTO FIX: WIPE GUARD — never let an empty AI rewrite destroy a non-empty draft.
+      const prevCount = currentResume?.assets?.length || 0;
+      if (data.updatedResume.assets.length === 0 && prevCount > 0) {
+        console.warn(`🛡️ [SIDEKICK] AI returned an EMPTY asset list for a draft with ${prevCount} assets — discarding the rewrite, keeping the reply.`);
+        delete data.updatedResume;
+      } else {
+        data.updatedResume.assets = data.updatedResume.assets.map((a: any) => {
+          const dbAsset = a && a.id ? libraryById.get(a.id) : null;
+          if (dbAsset) {
+            return {
+              ...dbAsset,
+              is_foundational: !!dbAsset.is_foundational, // library tag is ground truth for tiering
+              description: Array.isArray(dbAsset.description) ? dbAsset.description : []
+            };
+          }
+          return a; // brand-new asset not yet in the library (goes through the Review Queue)
+        });
+        console.log(`🛡️ [SIDEKICK] Hydrated ${data.updatedResume.assets.length} draft assets from DB truth.`);
+      }
     }
 
     // CTO Helper: Ensure AI output matches our DB schema (Arrays must be Arrays)
