@@ -41,7 +41,8 @@ const CareerAdmin: React.FC = () => {
     strategicHook: string,
     targetTitle: string,
     mappedTitle: string,
-    coverLetter?: string
+    coverLetter?: string,
+    jdCompany?: string | null
   } | null>(null);
   const [previewMode, setPreviewMode] = useState<'resume' | 'cover'>('resume');
   const [documentTypeHint, setDocumentTypeHint] = useState<'auto' | 'resume' | 'cover_letter' | 'linkedin_profile'>('auto'); // For PDF tab
@@ -559,9 +560,16 @@ const CareerAdmin: React.FC = () => {
   };
 
   const handleGeneratePitch = async () => {
+    const trimmed = (jdLink || '').trim();
+    if (!trimmed) {
+      setSidekickMessages(prev => [...prev, { sender: 'bot', text: "⚠️ Paste a JD URL first — or paste the JD text directly if the job board won't render." }]);
+      return;
+    }
     setLoading(true);
-    setSidekickMessages(prev => [...prev, { sender: 'user', text: `Building pitch for: ${jdLink}` }]);
-    
+    setSidekickMessages(prev => [...prev, { sender: 'user', text: `Building pitch for: ${trimmed.length > 60 ? trimmed.slice(0, 60) + '…' : trimmed}` }]);
+
+    // CTO FIX: Accept EITHER a URL or pasted raw JD text (many job boards are JS-only and don't scrape)
+    const isUrl = /^https?:\/\//i.test(trimmed) || (trimmed.includes('.') && !trimmed.includes(' '));
     try {
       const res = await fetch('/api/admin/career/generate-pitch', {
         method: 'POST',
@@ -570,18 +578,21 @@ const CareerAdmin: React.FC = () => {
           'Authorization': `Bearer ${localStorage.getItem('productShiftAdminKey')}` 
         },
         body: JSON.stringify({ 
-          jdUrl: jdLink,
+          jdUrl: isUrl ? trimmed : null,
+          jdText: isUrl ? null : trimmed,
           currentResume: pitchPreview 
         })
       });
       const data = await res.json();
       if (data.success) {
+        // Backend preserves manual picks and returns the merged draft — safe to set
         setPitchPreview(data.data);
         setPitchReasoning(data.data.strategicReasoning || '');
         setPitchGaps(data.data.gapAnalysis || []);
-        setSidekickMessages(prev => [...prev, { sender: 'bot', text: "Analysis complete! I've exhaustively mapped your assets to every requirement in the JD. Review your curated draft below." }]);
+        const parsed = `${data.data.targetTitle || 'Role'}${data.data.jdCompany ? ` @ ${data.data.jdCompany}` : ''}`;
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `Analysis complete! Parsed JD: ${parsed}. I've exhaustively mapped your assets to every requirement and preserved any hand-picked items from your current draft. Review your curated draft below.` }]);
       } else {
-        throw new Error(data.error);
+        throw new Error(data.details || data.error);
       }
     } catch (e: any) {
       setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ Pitch Error: ${e.message}` }]);
@@ -969,9 +980,10 @@ const CareerAdmin: React.FC = () => {
               <div className="grid lg:grid-cols-12 gap-8 items-start animate-fade-in">
                 <div className="lg:col-span-7 space-y-6">
                   <MarketingCard className="p-8 bg-black text-white">
-                     <h2 className="text-2xl font-black mb-4 flex items-center gap-2 text-brand-pink"><Wand2 /> The Brag Engine</h2>
+                     <h2 className="text-2xl font-black mb-2 flex items-center gap-2 text-brand-pink"><Wand2 /> The Brag Engine</h2>
+                     <p className="text-[10px] uppercase tracking-widest text-gray-400 font-bold mb-4">Flow: 1) Paste JD → Consult · 2) Refine with Registry Sidekick · 3) Vault tweaks · 4) Sync → Publish</p>
                      <div className="flex gap-3">
-                        <input type="text" value={jdLink} onChange={(e) => setJdLink(e.target.value)} className="flex-1 p-4 bg-gray-900 border-2 border-gray-800 rounded-xl focus:border-brand-pink outline-none" placeholder="Paste JD URL..." />
+                        <input type="text" value={jdLink} onChange={(e) => setJdLink(e.target.value)} className="flex-1 p-4 bg-gray-900 border-2 border-gray-800 rounded-xl focus:border-brand-pink outline-none" placeholder="Paste JD URL — or the JD text directly..." />
                         <NeoButton onClick={handleGeneratePitch} disabled={loading} className="bg-brand-pink text-black font-bold">
                            {loading ? <Loader2 className="animate-spin" /> : 'Consult Sidekick'}
                         </NeoButton>
@@ -1027,14 +1039,17 @@ const CareerAdmin: React.FC = () => {
                              <h2 className="text-3xl font-black text-gray-900 mb-2">Jean Kaluza</h2>
                              <div className="flex gap-4 mb-4">
                                <div className="flex-1">
-                                 <p className="text-[10px] font-black uppercase text-gray-400 mb-1 tracking-widest">Tailored For (Company Name)</p>
+                                 <p className="text-[10px] font-black uppercase text-gray-400 mb-1 tracking-widest">Target Role (parsed from JD)</p>
                                  <input 
                                    type="text"
                                    className="w-full text-lg font-bold bg-white border-2 border-gray-100 focus:border-indigo-200 rounded-xl p-3 outline-none"
                                    value={pitchPreview.targetTitle}
                                    onChange={(e) => setPitchPreview(prev => prev ? ({...prev, targetTitle: e.target.value}) : null)}
-                                   placeholder="e.g. Marriott, LunaJoy..."
+                                   placeholder="e.g. Senior Product Designer"
                                  />
+                                 {pitchPreview.jdCompany && (
+                                   <p className="text-[10px] text-gray-400 font-bold mt-1">Prepared for: {pitchPreview.jdCompany}</p>
+                                 )}
                                </div>
                                <div className="flex-1">
                                  <p className="text-[10px] font-black uppercase text-gray-400 mb-1 tracking-widest">Bespoke Professional Title</p>

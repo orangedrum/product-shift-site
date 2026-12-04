@@ -125,14 +125,29 @@ export const careerIngestHandler = async (req: Request, res: Response) => {
 };
 
 export const generatePitchHandler = async (req: Request, res: Response) => {
-  const { jdUrl } = req.body;
-  console.log(`🎯 [PITCH GEN] Received request for URL: ${jdUrl || 'NONE'}`);
-  if (!jdUrl) return res.status(400).json({ error: 'JD URL required' });
+  const { jdUrl, jdText, currentResume } = req.body;
+  console.log(`🎯 [PITCH GEN] Request — url: ${jdUrl || 'none'}, pastedText: ${!!jdText}, currentAssets: ${currentResume?.assets?.length || 0}`);
+  if (!jdUrl && !jdText) return res.status(400).json({ error: 'Provide a JD URL or paste the JD text.' });
 
   try {
-    // 1. Scrape the Job Description
-    const jdData = await scrapeUrl(jdUrl);
-    const jdText = `Title: ${jdData.title}\n\nDescription: ${jdData.bodyText}`;
+    // 1. Obtain the Job Description (URL scrape OR direct paste — paste bypasses fragile job-board JS)
+    let jdFull = '';
+    let scrapedTitle = '';
+    if (jdText && jdText.trim()) {
+      jdFull = `Title: (pasted directly by user)\n\nDescription: ${jdText.trim()}`;
+    } else {
+      const jdData = await scrapeUrl(jdUrl);
+      scrapedTitle = (jdData.title || '').trim();
+      const body = (jdData.bodyText || '').trim();
+      // CTO FIX: Validate scrape quality before letting the AI map against garbage
+      if (body.length < 300) {
+        return res.status(422).json({
+          error: 'JD_PARSE_WEAK',
+          details: 'This page did not yield a readable job description (too little text — many job boards are JavaScript-only). Copy the JD text and paste it into the field instead of the URL.'
+        });
+      }
+      jdFull = `Title: ${jdData.title}\n\nDescription: ${body}`;
+    }
 
     // 2. Fetch all Career Assets
     const { data: assets } = await supabase.from('career_assets').select('*');
@@ -148,7 +163,7 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       OBJECTIVE: Analyze the JD and provide a strategic recommendation for Jean's resume.
       
       JOB DESCRIPTION:
-      "${jdText}"
+      "${jdFull}"
 
       STRATEGIC MAPPING LOGIC:
       - **THE UNFAIR ADVANTAGE:** Highlight Jean's cross-over skills: UX Research + Production Engineering (Docker, GitHub, Terminal, VS Code). She speaks "developer" better than any UX researcher in the field.
@@ -181,8 +196,11 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       6. GAP ANALYSIS: List JD requirements that Jean has NO library assets to prove.
       8. BULLET ENHANCEMENT: For TIER 1 work_history, provide 8-10 high-impact bullets. For TIER 2, provide an empty array [].
       9. DATE PURGE: Strictly exclude years/dates from all generated text to focus on velocity and seniority.
+      10. JD PARSE: Extract from the JD text itself: "jdTitle" = the EXACT job title being hired for (not the page title), "jdCompany" = the hiring company/department name. If pasted text lacks them, use null.
 
       Return a JSON object with: 
+      "jdTitle" (STRING or null),
+      "jdCompany" (STRING or null),
       "strategicWorkHistoryIds": [ARRAY of UUIDs], 
       "foundationalWorkHistoryIds": [ARRAY of UUIDs],
       "otherSelectedIds": [ARRAY of UUIDs],
@@ -200,7 +218,7 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     const jsonMatch = aiResponse.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error('AI failed to select assets');
     
-    const { strategicWorkHistoryIds, foundationalWorkHistoryIds, otherSelectedIds, trimmedDescriptions, mappedTitle, strategicReasoning, gapAnalysis } = JSON.parse(jsonMatch[0]);
+    const { strategicWorkHistoryIds, foundationalWorkHistoryIds, otherSelectedIds, trimmedDescriptions, mappedTitle, strategicReasoning, gapAnalysis, jdTitle, jdCompany } = JSON.parse(jsonMatch[0]);
     
     const sIds = strategicWorkHistoryIds || [];
     const fIds = foundationalWorkHistoryIds || [];
@@ -217,15 +235,25 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
         description: !isFoundational ? (trimmedDescriptions?.[a.id] || a.description) : []
       }});
 
+    // CTO FIX: PRESERVE MANUAL PICKS — the AI is building on the user's current draft,
+    // never replacing it. Any hand-picked asset the AI didn't re-select stays in the draft.
+    const selectedIds = new Set(curatedPitch.map((a: any) => a.id));
+    const manualPicks = ((currentResume?.assets || []) as any[])
+      .filter(a => a && a.id && !selectedIds.has(a.id));
+    const finalPitch = [...manualPicks, ...curatedPitch];
+    if (manualPicks.length > 0) {
+      console.log(`🛡️ [PITCH GEN] Preserved ${manualPicks.length} manual pick(s) the AI did not select.`);
+    }
+
     // Generate strings of the actual data to ground the summary and cover letter
-    const curatedAssetContext = curatedPitch
+    const curatedAssetContext = finalPitch
       .map(a => `[${a.type.toUpperCase()}] ${a.title} @ ${a.company}: ${Array.isArray(a.description) ? a.description.join(' ') : (a.description || '')} (Metrics: ${a.roi_metrics?.join(', ') || 'N/A'})`)
       .join('\n');
 
     // 4. Generate AI Professional Summary
     const summaryPrompt = `
       USER IDENTITY: Jean Kaluza (she/her)
-      TARGET JD: ${jdText}
+      TARGET JD: ${jdFull}
       SPECIFIC SELECTED PROOFS:
       ${curatedAssetContext}
 
@@ -241,7 +269,7 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     // 5. Generate AI Cover Letter
     const clPrompt = `
       USER IDENTITY: Jean Kaluza (she/her)
-      TARGET JD: ${jdText}
+      TARGET JD: ${jdFull}
       SPECIFIC SELECTED PROOFS:
       ${curatedAssetContext}
 
@@ -255,10 +283,11 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     res.json({ 
       success: true, 
       data: {
-        assets: curatedPitch,
+        assets: finalPitch,
         strategicHook,
         coverLetter,
-        targetTitle: jdData.title,
+        targetTitle: jdTitle || scrapedTitle || 'Bespoke Role',
+        jdCompany: jdCompany || null,
         mappedTitle: mappedTitle || "Product Strategist & Growth Lead",
         strategicReasoning,
         gapAnalysis
@@ -276,9 +305,11 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
 
   try {
     console.log(`💬 [SIDEKICK CHAT] User message: ${message}`);
-    // 1. Fetch library context
-    const { data: existingAssets } = await supabase.from('career_assets').select('id, title, company, type, description, is_foundational');
-    const libraryContext = (existingAssets || [])
+    // 1. Fetch library context (FULL rows — we hydrate AI selections from DB truth below)
+    const { data: existingAssets } = await supabase.from('career_assets').select('*');
+    const libraryRows = existingAssets || [];
+    const libraryById = new Map(libraryRows.map(a => [a.id, a]));
+    const libraryContext = libraryRows
       .map(a => `- [ID: ${a.id}] ${a.type}: ${a.title} @ ${a.company} ${a.is_foundational ? '(FOUNDATIONAL)' : ''}`)
       .join('\n');
 
@@ -291,6 +322,25 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
 
     let reply = data.reply || "I'm not sure how to handle that request, but I'm always learning!";
     let suggestedAssets = data.suggestedAssets || [];
+
+    // CTO FIX: HYDRATE DRAFT FROM DB TRUTH — the AI only decides WHICH assets are in the
+    // draft; the server re-hydrates every known asset body (bullets, ROI, tier flag) from
+    // the database. This stops hallucinated/dropped bullets and the lost is_foundational
+    // flag (see .ai-rules.md §12) that made the three entry points fight each other.
+    if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
+      data.updatedResume.assets = data.updatedResume.assets.map((a: any) => {
+        const dbAsset = a && a.id ? libraryById.get(a.id) : null;
+        if (dbAsset) {
+          return {
+            ...dbAsset,
+            is_foundational: !!dbAsset.is_foundational, // library tag is ground truth for tiering
+            description: Array.isArray(dbAsset.description) ? dbAsset.description : []
+          };
+        }
+        return a; // brand-new asset not yet in the library (goes through the Review Queue)
+      });
+      console.log(`🛡️ [SIDEKICK] Hydrated ${data.updatedResume.assets.length} draft assets from DB truth.`);
+    }
 
     // CTO Helper: Ensure AI output matches our DB schema (Arrays must be Arrays)
     const normalizeAsset = (a: any) => ({

@@ -217,6 +217,7 @@ export const SIDEKICK_CHAT_PROMPT = (message: string, libraryContext: string, cu
         - Receive strategic coaching or suggestions.
         - Modify the current Resume/Pitch draft.
         - **ADDITIVE MODIFICATION:** When adding assets to the draft, DO NOT remove existing ones unless explicitly asked to replace/swap.
+        - **ASSET BODIES ARE SERVER-SIDE:** In "updatedResume.assets" return ONLY which assets belong in the draft — each as its full object copied from CURRENT LIBRARY CONTEXT with its exact [ID]. The server re-hydrates every known ID from the database (bullets, ROI metrics, is_foundational), so NEVER invent, rewrite, or drop description bullets yourself. Only brand-new assets you create should have their own content.
         - **Merging/Combining (CRITICAL):** If Jean asks to "merge" or "combine" assets (e.g., "combine all UX Cabin work history"), you MUST:
           - Identify all relevant assets by company and type.
           - Select ONE asset as the "master" to keep.
