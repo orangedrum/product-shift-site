@@ -44,17 +44,36 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
       messages,
       temperature: 0.7,
       max_tokens: 8192, // pitch/selection JSON can exceed 4096 tokens; truncation = unparseable JSON
+      // Some free models are reasoning-flavored: without a cap they can burn the whole
+      // max_tokens budget on thinking and return EMPTY content (finish_reason=length).
+      reasoning: { effort: 'low' },
     }),
   });
 
+  const bodyText = await res.text();
+
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`OpenRouter API Error ${res.status}: ${body}`);
+    // Truncate: OpenRouter 429 bodies are multi-KB JSON — keep logs readable
+    throw new Error(`OpenRouter API Error ${res.status}: ${bodyText.substring(0, 600)}`);
   }
 
-  const data: any = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (!content) throw new Error('OpenRouter returned no content');
+  // Parse defensively: a 200 with an HTML/gateway body would otherwise throw opaquely
+  let data: any;
+  try {
+    data = JSON.parse(bodyText);
+  } catch {
+    console.warn(`[AI Service] Non-JSON response from '${model}': ${bodyText.substring(0, 500)}`);
+    throw new Error(`OpenRouter returned non-JSON body: ${bodyText.substring(0, 300)}`);
+  }
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content;
+  if (!content) {
+    // Empty completion: log the RAW shape so we can see why (finish_reason, errors, truncation)
+    const raw = JSON.stringify(data).substring(0, 500);
+    console.warn(`[AI Service] EMPTY completion from '${model}' — finish_reason=${choice?.finish_reason ?? 'n/a'}, choices=${data?.choices?.length ?? 0}, error=${JSON.stringify(data?.error || null).substring(0, 200)}`);
+    console.warn(`[AI Service] Raw body (truncated): ${raw}`);
+    throw new Error(`OpenRouter returned no content (finish=${choice?.finish_reason || 'unknown'}, choices=${data?.choices?.length ?? 0})`);
+  }
   return content;
 };
 
@@ -77,8 +96,12 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
 
   const textOnlyMessages: OpenRouterMessage[] = [{ role: 'user', content: prompt }];
 
-  // Retryable: rate limits clear "shortly" (per OpenRouter), busy pools and empty
-  // completions (reasoning models burning max_tokens) are also worth a second shot.
+  // Retryable errors: 429 (rate limit — clears "shortly"), 503/500 (busy), empty completion.
+  // BUT: a deadline caps the whole chain. The pitch endpoint makes 3 AI calls inside a 300s
+  // Vercel limit — without this, retries alone burn the clock and we 504 before finishing.
+  const DEADLINE_MS = 60_000; // max 60s per AI call → worst case ~180s for 3 calls
+  const startedAt = Date.now();
+  const timeLeft = () => DEADLINE_MS - (Date.now() - startedAt);
   const isRetryable = (msg: string) =>
     msg.includes('429') || msg.includes('503') || msg.includes('500') || msg.includes('no content');
 
@@ -86,17 +109,21 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
   const errorLog: string[] = [];
   const modelsToTry = screenshot ? VISION_MODELS : FREE_MODELS;
 
-  // Two passes across the chain: a 429 from one provider usually clears within seconds.
+  // Passes across the chain: a 429 usually clears within seconds; empty completions
+  // move straight to the next provider rather than hammering the same one.
   for (let pass = 0; pass < 2; pass++) {
     if (pass === 1) {
+      if (timeLeft() < 15_000) break;
       console.log('[AI Service] Pass 1 exhausted all models — waiting 4s then retrying chain.');
       await delay(4000);
     }
     for (const model of modelsToTry) {
+      if (timeLeft() < 5_000) break;
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (timeLeft() < 5_000) break;
         try {
           const result = await openrouterChat(messages, model);
-          console.log(`✅ OpenRouter model '${model}' succeeded on pass ${pass + 1}.`);
+          console.log(`✅ OpenRouter model '${model}' succeeded on pass ${pass + 1} (${((Date.now() - startedAt) / 1000).toFixed(1)}s).`);
           return result;
         } catch (error: any) {
           lastError = error;
@@ -104,20 +131,27 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
           const shortMsg = String(error.message).substring(0, 220);
           errorLog.push(`${model}: ${shortMsg}`);
           console.log(`Model '${model}' failed (attempt ${attempt + 1}): ${shortMsg}`);
-          if (isRetryable(shortMsg) && attempt < 2) {
-            const waitTime = 1500 * (attempt + 1); // 1.5s, then 3s
+          const retryable = isRetryable(shortMsg);
+          // Empty completion: don't retry the same model — next provider. 429/5xx: one quick retry.
+          const shouldRetry = retryable && attempt < 1 && shortMsg.includes('no content') === false;
+          if (shouldRetry) {
+            const waitTime = 1500 * (attempt + 1);
             console.log(`[AI Service] Retryable error. Waiting ${waitTime}ms before retry.`);
             await delay(waitTime);
             continue;
           }
-          break; // non-retryable for this model — move to the next one
+          break; // move to the next model
         }
       }
     }
   }
 
+  if (timeLeft() < 5_000 && lastError) {
+    console.warn(`[AI Service] Deadline hit (${DEADLINE_MS}ms) — aborting. Last error: ${String(lastError.message).substring(0, 200)}`);
+  }
+
   // Vision fell back: retry text-only across the full chain before giving up
-  if (screenshot) {
+  if (screenshot && timeLeft() > 5_000) {
     for (const model of FREE_MODELS) {
       try {
         console.log(`[AI Service] Vision failed; trying text-only via '${model}'.`);
