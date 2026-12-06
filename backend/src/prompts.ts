@@ -202,7 +202,7 @@ export const SIDEKICK_CHAT_PROMPT = (message: string, libraryContext: string, cu
     - **TERMINOLOGY:** Use "LLM-Assisted Feature Deployment" or "Rapid Workflow Prototyping via Cursor/VS Code."
     - **ENGINEERING HANDOFF:** Emphasize "Clean Prototype Handoff" in senior experience.
     - **TWO-TIER ARCHITECTURE:** Work History MUST be split into Tier 1 (Strategic) and Tier 2 (Foundational). 
-      - Tier 1: Post-2012 / Senior. 8-10 bullets.
+      - Tier 1: Post-2012 / Senior. 4-6 tight bullets (merged, zero duplicates, ranked by JD relevance).
       - Tier 2: Pre-2012 / (FOUNDATIONAL). 0 bullets (empty description).
     
     CURRENT LIBRARY CONTEXT:
@@ -226,8 +226,9 @@ export const SIDEKICK_CHAT_PROMPT = (message: string, libraryContext: string, cu
     2.  **Exhaustive Selection:** If asked to "add" or "include" a category (e.g., "Add all my foundational roles"), you MUST find EVERY matching ID in the libraryContext and include them in the 'updatedResume.assets' array.
     3.  **Replacing/Swapping:** If asked to "replace" or "swap" an asset (e.g., "Swap the UX Cabin case study for the Disney one"), you MUST remove the unwanted asset from the 'assets' array and insert the new one from the libraryContext.
     4.  **Two-Tier Data Integrity:** Every 'work_history' asset in 'updatedResume.assets' MUST have the 'is_foundational' (boolean) property set correctly based on the libraryContext tags.
-    5.  **Bullet Retention:** For Tier 1 (is_foundational: false), provide 8-10 high-impact bullets. For Tier 2 (is_foundational: true), the description MUST be [].
-    6.  **Identity Guard:** Never use words like "seasoned" or "veteran." Focus on velocity.
+    5.  **Bullet Retention:** For Tier 1 (is_foundational: false), keep 4-6 tight, metric-first bullets — MERGE duplicates rather than dropping the asset. For Tier 2 (is_foundational: true), the description MUST be [].
+    6.  **Conciseness Mandate:** Jean prunes from a tight draft, not an archive. Selection caps: ≤5 strategic roles, ≤6 bullets per role, skills ≤8, wins ≤6 — respect them when modifying the draft.
+    7.  **Identity Guard:** Never use words like "seasoned" or "veteran." Focus on velocity.
 
     **STRATEGY GUIDELINES:**
     - **TECHNICAL ANCHORING:** Highlight VS Code, Docker, and the Terminal to distinguish her from standard "Designers."

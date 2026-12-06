@@ -191,33 +191,35 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       }).join('\n')}
 
       TASK:
-      1. DEEP DIVE MAPPING: Select EVERY asset from the library that correlates to a direct requirement, an implied expectation, or a specific technical skill in the JD.
-      2. AGGRESSIVE SELECTION: A high-authority resume MUST be dense. You MUST select at least 10 Skills, 5 Recommendations, 5 ROI Wins, and EVERY relevant Case Study.
-      3. PROOF OF AUTHORITY: Prioritize assets with hard metrics (percentages, dollar amounts) and recognizable industry brands.
+      1. EDITOR'S CUT — CONCISENESS IS THE MISSION: You are a ruthless editor, not an archivist. Jean's raw library entries are verbose and repetitive; your job is to MERGE overlapping bullets (two bullets saying the same thing become one — keep the version with the harder metric) and CUT anything that doesn't directly serve this JD. Every line must earn its place.
+      2. SELECTION CAPS (HARD LIMITS — the server enforces these too):
+         - "strategicWorkHistoryIds": AT MOST 5 roles — the 5 BEST matched to this JD, ranked most→least relevant. (Relevant-but-lesser roles stay in the Vault; Jean can re-add them.)
+         - "otherSelectedIds", ranked most→least relevant, capped per type: skills ≤ 8, ROI wins ≤ 6, recommendations ≤ 4, case studies ≤ 4, talks ≤ 4, writing samples ≤ 4, tooling ≤ 8.
+      3. PROOF OF AUTHORITY: Inside the caps, prioritize hard metrics (%, $) and recognizable industry brands.
       4. TWO-TIERED ARCHITECTURE (STRICT SEPARATION): 
-         - TIER 1 (STRATEGIC): Select senior 'work_history' roles (post-2012). These MUST go into "strategicWorkHistoryIds".
-         - TIER 2 (FOUNDATIONAL): Select ALL 'work_history' roles marked "Foundational: true". These MUST go into "foundationalWorkHistoryIds".
-         - OTHER ASSETS: All non-work_history assets (skills, wins, etc.) MUST go into "otherSelectedIds".
+         - TIER 1 (STRATEGIC): senior 'work_history' roles (post-2012) → "strategicWorkHistoryIds".
+         - TIER 2 (FOUNDATIONAL): ALL 'work_history' roles marked "Foundational: true" → "foundationalWorkHistoryIds" (no bullet cap; they render with 0 bullets).
+         - OTHER ASSETS: all non-work_history assets → "otherSelectedIds".
       5. TOOLING ORIENTATION: Select individual tools (Cursor, Docker, Figma, Make.com) based on whether the JD leans TECHNICAL, DESIGN, or RESEARCH oriented.
-      6. NO LIMITS: Include ALL evidence. If there are 30 relevant proofs, include all 30.
+      6. RELEVANCE RANKING: Order EVERY ID array most→least relevant to this specific JD — position signals priority to Jean when she prunes.
       7. STRATEGIC REASONING: Provide a 3-sentence justification of how Jean's specific Logic Architecture (including foundational baseline) solves the core threats of this JD.
-      6. GAP ANALYSIS: List JD requirements that Jean has NO library assets to prove.
-      8. BULLET ENHANCEMENT: For TIER 1 work_history, provide 8-10 high-impact bullets. For TIER 2, provide an empty array [].
-      9. DATE PURGE: Strictly exclude years/dates from all generated text to focus on velocity and seniority.
-      10. JD PARSE: Extract from the JD text itself: "jdTitle" = the EXACT job title being hired for (not the page title), "jdCompany" = the hiring company/department name. If pasted text lacks them, use null.
+      8. GAP ANALYSIS: List JD requirements that Jean has NO library assets to prove.
+      9. BULLET ENHANCEMENT: For each TIER 1 role: first combine that role's raw description bullets into distinct themes (killing duplicates), then keep the 5 BEST (absolute max 6) most relevant to the JD — one tight line each, metric-first, no repeats across different roles. For TIER 2, provide an empty array [].
+      10. DATE PURGE: Strictly exclude years/dates from all generated text to focus on velocity and seniority.
+      11. JD PARSE: Extract from the JD text itself: "jdTitle" = the EXACT job title being hired for (not the page title), "jdCompany" = the hiring company/department name. If pasted text lacks them, use null.
 
       Return a JSON object with: 
       "jdTitle" (STRING or null),
       "jdCompany" (STRING or null),
-      "strategicWorkHistoryIds": [ARRAY of UUIDs], 
+      "strategicWorkHistoryIds": [ARRAY of UUIDs, max 5, ranked], 
       "foundationalWorkHistoryIds": [ARRAY of UUIDs],
-      "otherSelectedIds": [ARRAY of UUIDs],
-      "trimmedDescriptions" (OBJECT mapping ID to a trimmed/enhanced ARRAY of relevant description strings),
+      "otherSelectedIds": [ARRAY of UUIDs, ranked, within the per-type caps],
+      "trimmedDescriptions" (OBJECT mapping TIER 1 ID to its merged/capped ARRAY of ≤5 bullet strings),
       "mappedTitle" (STRING), 
       "strategicReasoning" (STRING), 
       "gapAnalysis" (ARRAY of strings).
       - CRITICAL: Do NOT hallucinate assets. If a type (like case_study) is not in the list, DO NOT include it.
-      - DIVERSITY REQUIREMENT: You MUST select assets from every available category (work_history, win, recommendation, writing_sample, talk, skill, tooling) to ensure a high-authority narrative.
+      - DIVERSITY: Represent Jean's strongest 4-5 categories within the caps (experience + skills + proof + thought leadership) — no need to force every single category if the JD doesn't call for it.
       - EVIDENCE FIRST: Prioritize assets with hard metrics (ROI) or recognizable industry brands (Disney, Pluralsight, StackPath, UX Cabin).
       - Omit all dates/years from titles/descriptions to prevent bias.
     `;
@@ -230,19 +232,48 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
     stage = 'parse-selection-json';
     const { strategicWorkHistoryIds, foundationalWorkHistoryIds, otherSelectedIds, trimmedDescriptions, mappedTitle, strategicReasoning, gapAnalysis, jdTitle, jdCompany } = JSON.parse(jsonMatch[0]);
     
-    const sIds = strategicWorkHistoryIds || [];
+    // CTO FIX: HARD CAPS ENFORCED IN CODE — the prompt asks nicely; this guarantees it.
+    // Jean prunes from a tight, ranked draft instead of archiving the whole library.
+    const assetById = new Map((assets || []).map((a: any) => [a.id, a]));
+    const OTHER_CAPS: Record<string, number> = {
+      skill: 8, win: 6, recommendation: 4, case_study: 4,
+      talk: 4, writing_sample: 4, tooling: 8, narrative_theme: 3,
+    };
+
+    const sIds = (strategicWorkHistoryIds || []).slice(0, 5); // top-5 matched roles, ranked
     const fIds = foundationalWorkHistoryIds || [];
-    const oIds = otherSelectedIds || [];
+    const otherCounts: Record<string, number> = {};
+    const oIds = (otherSelectedIds || []).filter((id: string) => {
+      const type = (assetById.get(id) as any)?.type || 'other';
+      const cap = OTHER_CAPS[type] ?? 6;
+      otherCounts[type] = (otherCounts[type] || 0) + 1;
+      return otherCounts[type] <= cap;
+    });
+
+    // Bullets: max 6 per role even if the model ignored the editorial instruction
+    const cappedDescriptions: Record<string, string[]> = {};
+    for (const [id, desc] of Object.entries(trimmedDescriptions || {})) {
+      cappedDescriptions[id] = Array.isArray(desc) ? (desc as string[]).slice(0, 6) : [];
+    }
+    console.log(`✂️ [PITCH GEN] Caps applied — strategic roles: ${sIds.length}/5, other assets: ${oIds.length}, bullets/role: ≤6`);
     
-    // Filter and merge AI-selected and enhanced data
-    const curatedPitch = assets
-      .filter(a => sIds.includes(a.id) || fIds.includes(a.id) || oIds.includes(a.id))
+    // Filter and merge AI-selected and enhanced data (order = AI's relevance ranking)
+    const orderedIds = [...sIds, ...oIds, ...fIds];
+    const seen = new Set<string>();
+    const curatedPitch = orderedIds
+      .filter(id => {
+        if (!id || !assetById.has(id) || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })
+      .map(id => assetById.get(id) as any)
       .map(a => {
         const isFoundational = fIds.includes(a.id);
         return {
         ...a,
         is_foundational: isFoundational, // CTO FIX: Force flag based on strategic selection bucket
-        description: !isFoundational ? (trimmedDescriptions?.[a.id] || a.description) : []
+        // Fallback capped too: raw library entries can hold 30+ bullets
+        description: !isFoundational ? (cappedDescriptions[a.id] || (Array.isArray(a.description) ? a.description : []).slice(0, 6)) : []
       }});
 
     // CTO FIX: PRESERVE MANUAL PICKS — the AI is building on the user's current draft,
