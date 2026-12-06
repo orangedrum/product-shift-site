@@ -5,13 +5,15 @@ const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 // Free, open-weights models on OpenRouter, ordered by preference.
 // Provider diversity matters: two models on the same provider share one rate-limit pool
 // (both Google Gemmas live on Google AI Studio's shared pool — when it 429s, both die).
+// Chain alternates providers so consecutive failures always hit different pools.
 const FREE_MODELS = [
   'google/gemma-4-26b-a4b-it:free',
-  'nvidia/nemotron-3.5-lightning:free',
-  'google/gemma-4-31b-it:free',
   'baidu/ernie-5.5-flash-preview:free',
+  'nvidia/nemotron-3.5-lightning:free',
   'recursive/flint-latest:free',
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'particle-ai/particle-1:free',
   'openrouter/free',
 ];
 
@@ -44,9 +46,11 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
       messages,
       temperature: 0.7,
       max_tokens: 8192, // pitch/selection JSON can exceed 4096 tokens; truncation = unparseable JSON
-      // Some free models are reasoning-flavored: without a cap they can burn the whole
-      // max_tokens budget on thinking and return EMPTY content (finish_reason=length).
-      reasoning: { effort: 'low' },
+      // CRITICAL: reasoning-flavored models (confirmed: nemotron-3.5-lightning) can burn the
+      // ENTIRE max_tokens budget on thinking and return content=null with finish_reason=length.
+      // 'low' was ignored by the provider; 'none' explicitly disables reasoning (OpenRouter docs).
+      // Omitting this field entirely leaves provider default = often ON.
+      reasoning: { effort: 'none' },
     }),
   });
 
