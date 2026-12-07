@@ -6,14 +6,18 @@ const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 // Provider diversity matters: two models on the same provider share one rate-limit pool
 // (both Google Gemmas live on Google AI Studio's shared pool — when it 429s, both die).
 // Chain alternates providers so consecutive failures always hit different pools.
+// Audited against OpenRouter /api/v1/models 2026-12-07: baidu/ernie-5.5-flash-preview:free
+// was REMOVED from the catalog (404), recursive/flint-latest became flint-v1.1 (mandatory
+// reasoning → rejects effort:'none'), so both were dropped. Only models that exist AND
+// tolerate effort:'none' stay in the chain. Alternates Google → NVIDIA → Particle → router
+// so consecutive 429s never land on the same provider pool.
 const FREE_MODELS = [
   'google/gemma-4-26b-a4b-it:free',
-  'baidu/ernie-5.5-flash-preview:free',
-  'nvidia/nemotron-3.5-lightning:free',
-  'recursive/flint-latest:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
   'google/gemma-4-31b-it:free',
-  'nvidia/nemotron-3.5-super-vl:free',
+  'nvidia/nemotron-3.5-lightning:free',
   'particle-ai/particle-1:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'openrouter/free',
 ];
 
@@ -33,28 +37,39 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is missing in environment variables');
 
-  const res = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-      'HTTP-Referer': 'https://www.theproductshift.com',
-      'X-Title': 'User Mirror by Product Shift',
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: 0.7,
-      max_tokens: 8192, // pitch/selection JSON can exceed 4096 tokens; truncation = unparseable JSON
-      // CRITICAL: reasoning-flavored models (confirmed: nemotron-3.5-lightning) can burn the
-      // ENTIRE max_tokens budget on thinking and return content=null with finish_reason=length.
-      // 'low' was ignored by the provider; 'none' explicitly disables reasoning (OpenRouter docs).
-      // Omitting this field entirely leaves provider default = often ON.
-      reasoning: { effort: 'none' },
-    }),
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${apiKey}`,
+    'HTTP-Referer': 'https://www.theproductshift.com',
+    'X-Title': 'User Mirror by Product Shift',
+  };
+  const buildBody = (withReasoning: boolean) => JSON.stringify({
+    model,
+    messages,
+    temperature: 0.7,
+    max_tokens: 8192, // pitch/selection JSON can exceed 4096 tokens; truncation = unparseable JSON
+    // CRITICAL: reasoning-flavored models (confirmed: nemotron-3.5-lightning) can burn the
+    // ENTIRE max_tokens budget on thinking and return content=null with finish_reason=length.
+    // 'low' was ignored by the provider; 'none' explicitly disables reasoning (OpenRouter docs).
+    // Omitting this field entirely leaves provider default = often ON.
+    ...(withReasoning ? { reasoning: { effort: 'none' } } : {}),
   });
 
-  const bodyText = await res.text();
+  let res = await fetch(OPENROUTER_API_URL, {
+    method: 'POST',
+    headers,
+    body: buildBody(true),
+  });
+
+  let bodyText = await res.text();
+
+  // Models with mandatory reasoning reject effort:'none' with a 400 — retry once without
+  // the param rather than burning a chain slot on a parameter mismatch.
+  if (res.status === 400 && /reasoning/i.test(bodyText)) {
+    console.warn(`[AI Service] '${model}' rejected the reasoning param — retrying without it.`);
+    res = await fetch(OPENROUTER_API_URL, { method: 'POST', headers, body: buildBody(false) });
+    bodyText = await res.text();
+  }
 
   if (!res.ok) {
     // Truncate: OpenRouter 429 bodies are multi-KB JSON — keep logs readable
