@@ -591,6 +591,10 @@ const CareerAdmin: React.FC = () => {
         setPitchGaps(data.data.gapAnalysis || []);
         const parsed = `${data.data.targetTitle || 'Role'}${data.data.jdCompany ? ` @ ${data.data.jdCompany}` : ''}`;
         setSidekickMessages(prev => [...prev, { sender: 'bot', text: `Analysis complete! Parsed JD: ${parsed}. I've exhaustively mapped your assets to every requirement and preserved any hand-picked items from your current draft. Review your curated draft below.` }]);
+      } else if (data.error === 'JD_PARSE_WEAK') {
+        // CTO: this is the #1 real-world failure (job boards block scrapers) — make the
+        // fallback unmissable and actionable instead of a generic error string.
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ I couldn't read that job board — it blocks automated scraping.\n\nDo this (10 seconds): select the job description text on the page → copy → paste it into this same field. I'll build your pitch from the pasted text — same result, no scraping needed.` }]);
       } else {
         throw new Error(data.details || data.error);
       }

@@ -143,13 +143,19 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
       const jdData = await scrapeUrl(jdUrl);
       scrapedTitle = (jdData.title || '').trim();
       const body = (jdData.bodyText || '').trim();
-      // CTO FIX: Validate scrape quality before letting the AI map against garbage
+      // CTO FIX: Validate scrape quality before letting the AI map against garbage.
+      // LOG IT: this path used to fail silently (no Vercel evidence at all).
       if (body.length < 300) {
+        const blocked = /403 Forbidden|Access Denied|Just a moment|captcha/i.test(body);
+        console.warn(`⚠️ [PITCH GEN] Weak JD scrape at stage=${stage} — ${body.length} chars${blocked ? ' (site blocked the scraper: 403/bot-wall)' : ''}. jdUrl=${jdUrl}. Body preview: ${JSON.stringify(body.slice(0, 120))}`);
         return res.status(422).json({
           error: 'JD_PARSE_WEAK',
-          details: 'This page did not yield a readable job description (too little text — many job boards are JavaScript-only). Copy the JD text and paste it into the field instead of the URL.'
+          details: blocked
+            ? 'This job board blocks automated scraping (403 Forbidden) — no job board can pull it. Copy the full job description text from the page and paste it into the field instead of the URL; it works every time.'
+            : 'This page did not yield a readable job description (too little text — many job boards are JavaScript-only). Copy the JD text and paste it into the field instead of the URL.'
         });
       }
+      console.log(`✅ [PITCH GEN] JD scraped — ${body.length} chars, title: ${scrapedTitle || 'none'}`);
       jdFull = `Title: ${jdData.title}\n\nDescription: ${body}`;
     }
 

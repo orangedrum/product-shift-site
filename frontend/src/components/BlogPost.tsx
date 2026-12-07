@@ -114,6 +114,10 @@ const BlogPost = () => {
         <title>{post.title} | Product Shift</title>
         <meta name="description" content={post.excerpt} />
         <link rel="canonical" href={`https://www.theproductshift.com/blog/${slug}`} />
+        <meta property="og:type" content="article" />
+        <meta property="og:title" content={post.title} />
+        <meta property="og:description" content={post.excerpt} />
+        <meta property="og:url" content={`https://www.theproductshift.com/blog/${slug}`} />
         {activeSeoSchema && (
           <script type="application/ld+json">{JSON.stringify(activeSeoSchema)}</script>
         )}

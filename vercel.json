@@ -18,6 +18,10 @@
       "headers": { "Location": "https://www.theproductshift.com/$1" }
     },
     {
+      "src": "/blog/(.+)",
+      "dest": "/backend/src/index.ts"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "/backend/src/index.ts"
     },

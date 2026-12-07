@@ -12,6 +12,7 @@ import adminRouter from './admin';
 import communityRouter, { getProjectBetaAudit } from './community-controller';
 import { runDeepAuditHandler } from './performance-controller';
 import { markNotificationsRead, deleteNotification, deleteAllNotifications } from './notification-controller';
+import { renderBlogPost } from './blog-ssr';
 console.log('🚀 [SERVER BOOT] Initializing User Mirror Backend...');
 
 // --- Centralized Pricing (Golden Record) ---
@@ -218,6 +219,10 @@ app.use('/api/admin', adminRouter);
 
 // --- Mount Community Product & Public Routes ---
 app.use('/api/community', communityRouter);
+
+// --- Server-rendered blog posts (AEO: AI crawlers don't run JS) ---
+// Only /blog/<slug> is routed here by vercel.json; see blog-ssr.ts for the why.
+app.get('/blog/:slug', renderBlogPost);
 
 // --- Admin: Flywheel Stats Endpoint ---
 app.get('/api/admin/flywheel-stats', async (req, res) => {
