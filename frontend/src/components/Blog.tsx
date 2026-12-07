@@ -20,16 +20,8 @@ const Blog = () => {
   };
 
   const fallbackArticles = [
-    {
-      title: "HealthTech UX: Why Patient-Centric Design is the Vital Sign of Success",
-      excerpt: "How data-driven usability research is transforming digital health outcomes and driving clinical validation for neuro-tech startups.",
-      category: "Health Tech",
-      date: "2024-02-10",
-      icon: Activity,
-      featured: true,
-      image: "https://images.unsplash.com/photo-1576091160550-2173dba999ef?auto=format&fit=crop&w=800&q=80",
-      link: "#"
-    },
+    // CTO: template demo cards removed (2026-12-06) — they were placeholder content with
+    // dead "#" links, not Jean's writing. Only the card linking to a real article remains.
     {
       title: "Is Your Website Silently Losing You Money?",
       excerpt: "Why every small business needs a usability audit to fix hidden friction points and increase conversions.",
@@ -39,33 +31,6 @@ const Blog = () => {
       featured: false,
       image: "https://images.unsplash.com/photo-1518183214770-9cffbec72538?auto=format&fit=crop&w=800&q=80",
       link: "/blog/why-small-businesses-need-website-audit"
-    },
-    {
-      title: "The Future of AI-Driven UX Research",
-      excerpt: "Explore how GenAI is revolutionizing user research methodologies and delivering unprecedented insights for product teams.",
-      category: "AI & UX",
-      date: "2024-01-15",
-      icon: Brain,
-      featured: false,
-      link: "#"
-    },
-    {
-      title: "Integrating GenAI into Your UX Design Process",
-      excerpt: "A comprehensive guide on seamlessly incorporating AI tools into your design workflow for enhanced productivity.",
-      category: "GenAI",
-      date: "2024-01-10",
-      icon: Zap,
-      featured: false,
-      link: "#"
-    },
-    {
-      title: "The ROI of Comprehensive User Research",
-      excerpt: "Quantifying the business impact of thorough UX research and how it translates to measurable growth metrics.",
-      category: "Business",
-      date: "2023-12-15",
-      icon: TrendingUp,
-      featured: false,
-      link: "#"
     }
   ];
 
@@ -137,11 +102,11 @@ const Blog = () => {
             Latest Insights
           </div>
           <h2 className="text-3xl md:text-4xl font-bold text-gray-900 mb-6">
-            Thought Leadership in HealthTech UX & AI
+            AI Experience (AX) Insights & UX Audit Teardowns
           </h2>
           <p className="text-xl text-gray-500 max-w-3xl mx-auto">
-            Stay ahead of the curve with our latest insights on data-driven UX for HealthTech, 
-            AI-powered research, and the future of patient-centric design.
+            Field notes on designing, auditing, and optimizing the human experience of AI products — 
+            plus teardowns from real audits run with User Mirror.
           </p>
         </div>
 
