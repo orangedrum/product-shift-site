@@ -72,11 +72,11 @@ An external audit (Claude fetcher) confirmed three problems and their status:
 |---|---|
 | Blog URLs returned homepage content + homepage canonical (invisible to non-JS crawlers; Google consolidating posts into `/`) | **FIXED** — `/blog/<slug>` is now server-rendered from Supabase with self-referencing canonicals + full article text (`backend/src/blog-ssr.ts`). Verify in GSC → URL Inspection → "View crawled page". |
 | All landing pages shared `lastmod: 2026-02-27` (uniform dates read as auto-generated; Google discounts them) | **FIXED** — every URL now carries an honest date: posts = `published_at`, pages = git last-commit date. Rule codified in `.ai-rules.md` §18.4. |
-| No About, case studies, healthtech or forward-deployed (FDX) pages in the sitemap | **Confirmed gap — the pages don't exist yet.** `/about` is especially urgent: our Person schema and every Article byline link to it (soft-404 today). |
+| No case studies, healthtech or forward-deployed (FDX) pages in the sitemap | **Confirmed gap — the pages don't exist yet.** (No About page either, by strategy: every byline/schema link now points to the homepage, which is the hire-us/User Mirror CTA.) |
 
 ### Build queue (SEO/GEO authority, in order)
-1. **`/about`** — founder/E-E-A-T page (Jean + User Mirror). Unblocks every Article byline and the Person schema.
-2. **Case studies page** — turns published audit teardowns into client-facing proof.
-3. **Healthtech landing page** — historic vertical, still in keyword research.
-4. **Forward-deployed (FDX) positioning page** — Claude's pitch angle for ProductShift client conversations.
+1. **Case studies page** — turns published audit teardowns into client-facing proof (CTA: book an audit).
+2. **Healthtech landing page** — historic vertical, still in keyword research (CTA: hire us).
+3. **Forward-deployed (FDX) positioning page** — Claude's pitch angle for ProductShift client conversations (CTA: hire us).
+4. No About page — strategy is every path leads to hiring ProductShift or User Mirror.
 5. Each new page: create → add real URL to sitemap with honest lastmod → deploy → GSC request indexing (§13 rule).

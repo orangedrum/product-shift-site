@@ -18,11 +18,12 @@ template below (one line, valid JSON). If the post has FAQs, you can add a secon
   "url": "https://www.theproductshift.com/blog/PASTE-SLUG",
   "datePublished": "YYYY-MM-DD",
   "dateModified": "YYYY-MM-DD",
+  "image": "PASTE POST COVER IMAGE URL (absolute; REQUIRED by Google Article rich results — omitting it = GSC 'has issues')",
   "author": {
     "@type": "Person",
     "name": "Jean Kaluza",
     "jobTitle": "AI Experience (AX) Designer & Founder",
-    "url": "https://www.theproductshift.com/about"
+    "url": "https://www.theproductshift.com"
   },
   "publisher": {
     "@type": "Organization",
