@@ -62,6 +62,33 @@ const CareerAdmin: React.FC = () => {
     }
   }, [activeTab, results.length, pitchPreview]);
 
+  // CTO FIX (E21, 2026-12-09): chatEndRef was mounted but never scrolled — in the 300px
+  // Builder chat box replies landed below the fold and read as "it didn't answer".
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [sidekickMessages]);
+
+  // CTO FIX (E20, 2026-12-09): the draft lived only in React state — a refresh or route
+  // change silently wiped hours of curation. Persist/restore it locally (admin machine).
+  useEffect(() => {
+    try {
+      if (pitchPreview) localStorage.setItem('productShiftDraft', JSON.stringify(pitchPreview));
+      else localStorage.removeItem('productShiftDraft');
+    } catch { /* storage full/blocked — non-fatal */ }
+  }, [pitchPreview]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('productShiftDraft');
+      if (!raw) return;
+      const draft = JSON.parse(raw);
+      if (draft && Array.isArray(draft.assets) && draft.assets.length > 0) {
+        setPitchPreview(draft);
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `📂 Restored your unsaved draft (${draft.assets.length} assets) from your last session.` }]);
+      }
+    } catch { /* corrupt draft — ignore */ }
+  }, []);
+
   // Filtering logic for the Content Vault
   const filteredResults = (results || []).filter(asset => {
     if (!asset) return false;
@@ -206,7 +233,10 @@ const CareerAdmin: React.FC = () => {
     setLoading(true);
     setSidekickMessages(prev => [...prev, { sender: 'user', text: `Ingesting documents and/or media links.` }]);
 
-    const ingestionItems: { rawData?: string; sourceUrl?: string; documentTypeHint?: 'resume' | 'cover_letter' | 'auto'; label?: string; }[] = [];
+    // CTO FIX (type-only): widen to match the `documentTypeHint` state (which includes
+    // 'linkedin_profile') and declare `assetType`, which the Media tab has always sent —
+    // tsc flagged both, and vite build (no typecheck) shipped them silently.
+    const ingestionItems: { rawData?: string; sourceUrl?: string; documentTypeHint?: 'resume' | 'cover_letter' | 'linkedin_profile' | 'auto'; assetType?: string; label?: string; }[] = [];
 
     // 1. Process multiple uploaded files
     for (const file of selectedFiles) {
@@ -227,7 +257,7 @@ const CareerAdmin: React.FC = () => {
       ingestionItems.push({ rawData: chatInput, documentTypeHint: documentTypeHint, label: 'Pasted Text' });
     }
     if (mediaUrl.trim()) {
-      ingestionItems.push({ sourceUrl: mediaUrl, documentTypeHint: mediaAssetType === 'auto' ? 'auto' : 'auto', label: mediaLabel, assetType: mediaAssetType });
+      ingestionItems.push({ sourceUrl: mediaUrl, documentTypeHint: 'auto', label: mediaLabel, assetType: mediaAssetType });
     }
 
     if (ingestionItems.length === 0) {
@@ -240,7 +270,11 @@ const CareerAdmin: React.FC = () => {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${storedKey}` 
+          // CTO FIX (2026-12-09): `storedKey` was OUT OF SCOPE here (it only exists inside
+          // verifyAdminKey / handleSidekickSend) → ReferenceError → both ingest buttons
+          // ALWAYS failed with "⚠️ Error: storedKey is not defined". Read it directly,
+          // like every other handler in this file does.
+          'Authorization': `Bearer ${localStorage.getItem('productShiftAdminKey')}` 
         },
         body: JSON.stringify({ items: ingestionItems }) // Send array of items
       });
@@ -405,6 +439,7 @@ const CareerAdmin: React.FC = () => {
 
   const handleSyncNarrative = async () => {
     if (!pitchPreview) return;
+    if (loading) return; // CTO FIX: block overlapping requests (out-of-order responses clobber state)
     setLoading(true);
     setSidekickMessages(prev => [...prev, { sender: 'user', text: "Syncing narrative with my curated selection..." }]);
     
@@ -420,11 +455,32 @@ const CareerAdmin: React.FC = () => {
           currentResume: pitchPreview
         })
       });
-      const data = await res.json();
-      if (data.success && data.updatedResume) {
-        setPitchPreview(data.updatedResume);
-        setSidekickMessages(prev => [...prev, { sender: 'bot', text: "Narrative synced! I've updated your summary and cover letter to bridge your selected proof points." }]);
+      // CTO FIX (2026-12-09): this handler had NO catch (unhandled rejection = spinner
+      // stops, zero feedback) and did a wholesale setPitchPreview() replace that dropped
+      // pitchPreview.id (→ next Publish created a DUPLICATE resume), jdCompany, and any
+      // field the AI didn't echo. Now: safe parse, real errors shown, MERGE like the
+      // main Sidekick path does.
+      let data: any = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.details || data?.error || `Server error (HTTP ${res.status})`);
       }
+      if (data.updatedResume && Array.isArray(data.updatedResume.assets) && data.updatedResume.assets.length > 0) {
+        setPitchPreview(prev => prev ? {
+          ...data.updatedResume,
+          strategicHook: data.updatedResume.strategicHook || prev.strategicHook,
+          targetTitle: data.updatedResume.targetTitle || prev.targetTitle,
+          mappedTitle: data.updatedResume.mappedTitle || prev.mappedTitle,
+          coverLetter: data.updatedResume.coverLetter || prev.coverLetter,
+          jdCompany: data.updatedResume.jdCompany ?? prev.jdCompany,
+          id: prev.id // preserve — losing this made "Publish Live" insert a duplicate row
+        } : data.updatedResume);
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: "Narrative synced! I've updated your summary and cover letter to bridge your selected proof points." }]);
+      } else {
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: data?.reply || "I couldn't re-sculpt the narrative this time — your draft is untouched. Try again in a moment." }]);
+      }
+    } catch (e: any) {
+      setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ Narrative sync failed: ${e.message}. Your draft is untouched.` }]);
     } finally {
       setLoading(false);
     }
@@ -565,6 +621,7 @@ const CareerAdmin: React.FC = () => {
       setSidekickMessages(prev => [...prev, { sender: 'bot', text: "⚠️ Paste a JD URL first — or paste the JD text directly if the job board won't render." }]);
       return;
     }
+    if (loading) return; // CTO FIX: block overlapping requests (out-of-order responses clobber state)
     setLoading(true);
     setSidekickMessages(prev => [...prev, { sender: 'user', text: `Building pitch for: ${trimmed.length > 60 ? trimmed.slice(0, 60) + '…' : trimmed}` }]);
 
@@ -583,10 +640,15 @@ const CareerAdmin: React.FC = () => {
           currentResume: pitchPreview 
         })
       });
-      const data = await res.json();
+      // CTO FIX: never assume a JSON body (HTML error pages → SyntaxError masked the cause)
+      let data: any = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (!res.ok || !data) throw new Error(`Server error (HTTP ${res.status})`);
       if (data.success) {
-        // Backend preserves manual picks and returns the merged draft — safe to set
-        setPitchPreview(data.data);
+        // Backend preserves manual picks and returns the merged draft — safe to set.
+        // CTO FIX (E24): keep the draft's id when iterating on a loaded published resume,
+        // otherwise the next "Publish Live" silently INSERTS a duplicate row.
+        setPitchPreview((prev: any) => (prev?.id && data.data ? { ...data.data, id: prev.id } : data.data));
         setPitchReasoning(data.data.strategicReasoning || '');
         setPitchGaps(data.data.gapAnalysis || []);
         const parsed = `${data.data.targetTitle || 'Role'}${data.data.jdCompany ? ` @ ${data.data.jdCompany}` : ''}`;
@@ -609,13 +671,21 @@ const CareerAdmin: React.FC = () => {
     if (e) e.preventDefault();
     if (!sidekickInput.trim()) return;
 
+    // CTO FIX (2026-12-09): never fire two Sidekick requests at once — overlapping
+    // responses resolve in arbitrary order and silently clobber each other's draft merges.
+    if (loading) return;
+
     const userMsg = sidekickInput;
     setSidekickInput('');
     setSidekickMessages(prev => [...prev, { sender: 'user', text: userMsg }]);
     setLoading(true);
 
     const storedKey = localStorage.getItem('productShiftAdminKey');
-    if (!storedKey) return setIsAuthenticated(false);
+    if (!storedKey) {
+      setLoading(false); // CTO FIX: this early-return used to leave `loading` true forever → every button disabled ("it just stops working")
+      setIsAuthenticated(false);
+      return;
+    }
 
     try {
       const res = await fetch('/api/admin/career/sidekick-chat', {
@@ -630,49 +700,79 @@ const CareerAdmin: React.FC = () => {
         })
       });
       
-      const data = await res.json();
+      // CTO FIX: never assume a JSON body — Vercel/nginx error pages are HTML, and
+      // res.json() on those threw a SyntaxError that masked the real failure.
+      let data: any = null;
+      try { data = await res.json(); } catch { data = null; }
 
       if (!res.ok) {
         console.error(`❌ [SIDEKICK ERROR] ${res.status}:`, data);
         const errorMsg = res.status === 401 
-          ? `Authentication Failed. Your key length is ${storedKey?.length}, but the server expects ${data.debug?.serverLength}. Check console.`
-          : (data.error || 'Server error');
-        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ ${errorMsg}` }]);
+          ? `Authentication Failed. Your key length is ${storedKey?.length}, but the server expects ${data?.debug?.serverLength}. Check console.`
+          : (data?.error || `Server error (HTTP ${res.status})`);
+        // CTO FIX: surface data.details — the real cause (model chain exhausted, JSON
+        // parse failure, Supabase error) used to be dropped, leaving only a generic string.
+        const detail = data?.details ? ` — ${data.details}` : '';
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ ${errorMsg}${detail}` }]);
         return;
       }
 
-      if (data.success) {
-        // CTO FIX: Defensive structure check to prevent state corruption and work loss
-        if (data.updatedResume && !Array.isArray(data.updatedResume.assets)) {
-          console.warn('AI returned updatedResume without assets array. Protecting state.', data.updatedResume);
-          setSidekickMessages(prev => [...prev, { sender: 'bot', text: "⚠️ I tried to update your draft, but I encountered a structure error. I've kept your current work safe." }]);
-        } else {
-          setSidekickMessages(prev => [...prev, { sender: 'bot', text: data.reply }]);
-        }
+      // CTO FIX: a 200 with success:false used to render NOTHING at all (silent no-op).
+      if (!data?.success) {
+        setSidekickMessages(prev => [...prev, {
+          sender: 'bot',
+          text: `⚠️ ${data?.error || 'The Sidekick could not complete that request.'}${data?.details ? ` — ${data.details}` : ''}`
+        }]);
+        return;
+      }
 
-        if (data.suggestedAssets && data.suggestedAssets.length > 0) {
-           setReviewQueue(prev => [...data.suggestedAssets, ...prev]);
-           setSidekickMessages(prev => [...prev, { sender: 'bot', text: `💡 I've sculpted new strategic points based on User Mirror to fill your gaps. Check the Review Queue!` }]);
-        }
-        if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
-          // CTO FIX: MERGE, never blank — an empty/partial AI rewrite must not destroy the draft
-          setPitchPreview(prev => {
-            if (!prev) {
-              return data.updatedResume.assets.length > 0 ? data.updatedResume : null;
-            }
-            return {
-              ...data.updatedResume,
-              assets: data.updatedResume.assets.length > 0 ? data.updatedResume.assets : prev.assets,
-              strategicHook: data.updatedResume.strategicHook || prev.strategicHook,
-              targetTitle: data.updatedResume.targetTitle || prev.targetTitle,
-              mappedTitle: data.updatedResume.mappedTitle || prev.mappedTitle,
-              coverLetter: data.updatedResume.coverLetter || prev.coverLetter,
-              jdCompany: data.updatedResume.jdCompany || prev.jdCompany,
-              id: prev.id
-            };
-          });
-          setSidekickMessages(prev => [...prev, { sender: 'bot', text: `✨ I've recalibrated your resume and cover letter drafts to reflect the '${userMsg}' direction. You can see the live changes in the Brag Engine preview.` }]);
-        }
+      // CTO FIX: Defensive structure check to prevent state corruption and work loss
+      if (data.updatedResume && !Array.isArray(data.updatedResume.assets)) {
+        console.warn('AI returned updatedResume without assets array. Protecting state.', data.updatedResume);
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: "⚠️ I tried to update your draft, but I encountered a structure error. I've kept your current work safe." }]);
+      } else {
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: data.reply }]);
+      }
+
+      if (data.suggestedAssets && data.suggestedAssets.length > 0) {
+         // CTO FIX: dedupe — repeat requests used to stack identical cards in the queue.
+         setReviewQueue(prev => {
+           const seen = new Set(prev.map((a: any) => `${a.type}|${(a.title || '').toLowerCase().trim()}`));
+           const fresh = data.suggestedAssets.filter((a: any) => !seen.has(`${a.type}|${(a.title || '').toLowerCase().trim()}`));
+           return [...fresh, ...prev];
+         });
+         // CTO FIX: the Review Queue only renders on the Extract/Media tabs — pointing at
+         // it from the Builder tab read as "nothing happened".
+         setSidekickMessages(prev => [...prev, { sender: 'bot', text: `💡 I've sculpted new strategic points based on User Mirror to fill your gaps. Open the Extract or Media tab to review them in the Review Queue.` }]);
+      }
+      if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
+        // CTO FIX: MERGE, never blank — an empty/partial AI rewrite must not destroy the draft
+        setPitchPreview(prev => {
+          if (!prev) {
+            return data.updatedResume.assets.length > 0 ? data.updatedResume : null;
+          }
+          return {
+            ...data.updatedResume,
+            assets: data.updatedResume.assets.length > 0 ? data.updatedResume.assets : prev.assets,
+            strategicHook: data.updatedResume.strategicHook || prev.strategicHook,
+            targetTitle: data.updatedResume.targetTitle || prev.targetTitle,
+            mappedTitle: data.updatedResume.mappedTitle || prev.mappedTitle,
+            coverLetter: data.updatedResume.coverLetter || prev.coverLetter,
+            jdCompany: data.updatedResume.jdCompany || prev.jdCompany,
+            id: prev.id
+          };
+        });
+        setSidekickMessages(prev => [...prev, { sender: 'bot', text: `✨ I've recalibrated your resume and cover letter drafts to reflect the '${userMsg}' direction. You can see the live changes in the Brag Engine preview.` }]);
+      }
+
+      // CTO FIX (E16): the Sidekick can add/merge/remove rows in career_assets server-side —
+      // refresh the Vault so it stops showing ghost cards (and re-adding them can't duplicate).
+      if (data.libraryChanged) {
+        const { data: fresh } = await supabase
+          .from('career_assets')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (fresh) setResults(fresh);
       }
     } catch (e: any) {
       setSidekickMessages(prev => [...prev, { sender: 'bot', text: `⚠️ Sidekick Error: ${e.message}` }]);
@@ -1214,7 +1314,9 @@ const SidekickComponent: React.FC<any> = ({ sidekickInput, setSidekickInput, sid
     </div>
     <div className="p-4 bg-white border-t border-gray-100">
       <form onSubmit={handleSidekickSend} className="relative">
-        <input value={sidekickInput} onChange={(e) => setSidekickInput(e.target.value)} className="w-full p-4 pr-12 bg-gray-50 border border-gray-200 rounded-xl text-sm outline-none focus:border-brand-pink" placeholder="Ask Sidekick..." />
+        {/* CTO FIX (E18): lock the input while a request is in flight — typing a second
+            message mid-flight raced the first response and clobbered the draft merge. */}
+        <input value={sidekickInput} onChange={(e) => setSidekickInput(e.target.value)} disabled={loading} className="w-full p-4 pr-12 bg-gray-50 border border-gray-200 rounded-xl text-sm outline-none focus:border-brand-pink disabled:opacity-60" placeholder={loading ? "Sidekick is thinking..." : "Ask Sidekick..."} />
         <button type="submit" disabled={loading} className="absolute right-2 top-2 p-2 bg-gray-900 text-white rounded-lg transition-colors disabled:opacity-50">
            {loading ? <Loader2 className="animate-spin" size={16} /> : <Send size={16} />}
         </button>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Calendar, ArrowRight, Brain, Zap, TrendingUp, Search, PenTool, Activity } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
+import { Helmet } from 'react-helmet-async';
 import { supabase } from '../lib/supabase';
 
 const Blog = () => {
@@ -94,16 +95,36 @@ const Blog = () => {
   const featuredArticle = displayArticles.find(article => article.featured);
   const regularArticles = displayArticles.filter(article => !article.featured);
 
+  // CTO FIX (2026-12-08): this component also renders INSIDE HomePage — SEO tags and the
+  // <h1> only belong to it on /blog itself (otherwise home gets a duplicate H1 + wrong title).
+  const isBlogIndex = location.pathname === '/blog';
+
   return (
     <section id="blog" className="py-20 bg-white">
+      {isBlogIndex && (
+        <Helmet>
+          <title>AI Experience (AX) Insights & UX Audit Teardowns | Product Shift</title>
+          <meta name="description" content="Field notes on designing, auditing, and optimizing the human experience of AI products — plus teardowns from real audits run with User Mirror." />
+          <link rel="canonical" href="https://www.theproductshift.com/blog" />
+          <meta property="og:title" content="AI Experience (AX) Insights & UX Audit Teardowns | Product Shift" />
+          <meta property="og:description" content="Field notes on designing, auditing, and optimizing the human experience of AI products — plus teardowns from real audits run with User Mirror." />
+          <meta property="og:url" content="https://www.theproductshift.com/blog" />
+        </Helmet>
+      )}
       <div className="container mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center mb-16">
           <div className="inline-flex items-center px-3 py-1 rounded-full border border-gray-200 bg-white text-xs font-medium text-gray-600 mb-4">
             Latest Insights
           </div>
-          <h2 className="text-3xl md:text-4xl font-bold text-gray-900 mb-6">
-            AI Experience (AX) Insights & UX Audit Teardowns
-          </h2>
+          {isBlogIndex ? (
+            <h1 className="text-3xl md:text-4xl font-bold text-gray-900 mb-6">
+              AI Experience (AX) Insights & UX Audit Teardowns
+            </h1>
+          ) : (
+            <h2 className="text-3xl md:text-4xl font-bold text-gray-900 mb-6">
+              AI Experience (AX) Insights & UX Audit Teardowns
+            </h2>
+          )}
           <p className="text-xl text-gray-500 max-w-3xl mx-auto">
             Field notes on designing, auditing, and optimizing the human experience of AI products — 
             plus teardowns from real audits run with User Mirror.

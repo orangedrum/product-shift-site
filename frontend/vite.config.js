@@ -15,5 +15,14 @@ export default defineConfig({
     fs: {
       strict: false,
     },
+    // CTO FIX (E22, 2026-12-09): no /api proxy meant local `npm run dev` returned Vite's
+    // HTML for every API call ("Unexpected token '<'" on all Sidekick/Admin features).
+    // Run the API locally with `npm run dev` inside backend/ (listens on :3001).
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3001',
+        changeOrigin: true,
+      },
+    },
   },
 })

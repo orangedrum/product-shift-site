@@ -22,6 +22,14 @@
       "dest": "/backend/src/index.ts"
     },
     {
+      "src": "/blog",
+      "dest": "/backend/src/index.ts"
+    },
+    {
+      "src": "/(simple-website-checkup|convert-more-real-estate-website-visitors|increase-ecommerce-conversion-rates|free-website-audit-for-small-business|dentist-website-audit|marketing-optimized|ecommerce-optimized|free-website-audit-smb-optimized|convert-more-real-estate-website-visitors-optimized|agency-user-testing|landingpg-aiuxagent)",
+      "dest": "/backend/src/index.ts"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "/backend/src/index.ts"
     },

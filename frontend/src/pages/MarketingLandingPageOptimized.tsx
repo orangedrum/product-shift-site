@@ -16,7 +16,10 @@ import { FeaturesSection } from '../components/FeaturesSection';
 const CONFIG = {
   // SEO & Meta
   industryName: "UX Professionals & Product Teams",
-  pageTitle: "AI-Powered UX Research Agent | Product Shift",
+  // CTO FIX (2026-12-08): was "AI-Powered UX Research Agent | Product Shift" + the
+  // document.title line appended " | Product Shift" again (double brand), and it
+  // duplicated /landingpg-aiuxagent's title exactly. Distinct now.
+  pageTitle: "AI UX Research for Product Teams",
   metaDescription: "Instant AI usability testing for UX professionals and product managers. Get unbiased feedback on your SaaS interface in seconds.",
   urlSlug: "marketing-optimized",
   

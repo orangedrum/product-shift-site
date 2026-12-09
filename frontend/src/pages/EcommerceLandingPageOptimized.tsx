@@ -16,8 +16,10 @@ import { FeaturesSection } from '../components/FeaturesSection';
 const CONFIG = {
   // SEO & Meta
   industryName: "E-commerce Stores",
-  pageTitle: "Increase E-commerce Conversion Rates | AI Audit",
-  metaDescription: "Reduce cart abandonment and boost e-commerce revenue. Our AI analyzes your Shopify or WooCommerce store to find friction points causing shoppers to leave.",
+  // CTO FIX (2026-12-08): distinct title/description — the variant previously duplicated
+  // /increase-ecommerce-conversion-rates exactly (duplicate-title SEO error).
+  pageTitle: "E-commerce Conversion Rate Audit | AI Audit",
+  metaDescription: "See why shoppers abandon cart before checkout. An instant AI UX audit of your Shopify or WooCommerce store finds the friction killing your conversion rate.",
   urlSlug: "ecommerce-optimized",
   
   // Hero Section

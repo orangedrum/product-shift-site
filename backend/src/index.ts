@@ -12,7 +12,7 @@ import adminRouter from './admin';
 import communityRouter, { getProjectBetaAudit } from './community-controller';
 import { runDeepAuditHandler } from './performance-controller';
 import { markNotificationsRead, deleteNotification, deleteAllNotifications } from './notification-controller';
-import { renderBlogPost } from './blog-ssr';
+import { renderBlogPost, renderLandingShell, PAGE_SEO } from './blog-ssr';
 console.log('🚀 [SERVER BOOT] Initializing User Mirror Backend...');
 
 // --- Centralized Pricing (Golden Record) ---
@@ -223,6 +223,16 @@ app.use('/api/community', communityRouter);
 // --- Server-rendered blog posts (AEO: AI crawlers don't run JS) ---
 // Only /blog/<slug> is routed here by vercel.json; see blog-ssr.ts for the why.
 app.get('/blog/:slug', renderBlogPost);
+
+// --- Server-injected <head> for landing pages (SEO: raw HTML must carry each page's own
+// title/description/self-canonical/H1 — see PAGE_SEO in blog-ssr.ts). vercel.json routes
+// these paths here; unknown paths fall through to the SPA shell untouched. ---
+app.use((req, res, next) => {
+  if (req.method !== 'GET') return next();
+  const p = req.path.replace(/\/+$/, '') || '/';
+  if (PAGE_SEO[p]) return renderLandingShell(req, res);
+  return next();
+});
 
 // --- Admin: Flywheel Stats Endpoint ---
 app.get('/api/admin/flywheel-stats', async (req, res) => {
@@ -1199,3 +1209,12 @@ app.use((req, res) => {
 });
 
 export default app;
+
+// CTO FIX (E22, 2026-12-09): Vercel runs this file as a serverless function (no listen),
+// so local `npm run dev` had NO API at all — every admin/sidekick call hit Vite, got its
+// HTML back, and failed with "Unexpected token '<'". When run directly (ts-node-dev),
+// listen on :3001 so the Vite /api proxy (vite.config.js) has a real target.
+if (process.env.VERCEL !== '1' && require.main === module) {
+  const port = Number(process.env.PORT || 3001);
+  app.listen(port, () => console.log(`🛠️ [DEV API] http://localhost:${port} — Vite proxies /api here`));
+}

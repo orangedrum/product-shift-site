@@ -16,7 +16,9 @@ import { FeaturesSection } from '../components/FeaturesSection';
 const CONFIG = {
   // SEO & Meta
   industryName: "Real Estate Agents",
-  pageTitle: "Convert More Real Estate Website Visitors into Clients | AI Audit",
+  // CTO FIX (2026-12-08): distinct title — the variant previously duplicated
+  // /convert-more-real-estate-website-visitors exactly (duplicate-title SEO error).
+  pageTitle: "Real Estate Website Conversion Audit | AI Audit",
   metaDescription: "Convert more local home buyers into clients. Our AI audits your real estate agent website to identify lead generation blockers and improve local SEO performance.",
   urlSlug: "convert-more-real-estate-website-visitors-optimized",
   

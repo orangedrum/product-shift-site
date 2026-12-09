@@ -98,7 +98,64 @@ const App: React.FC = () => {
   // Debugging: Log current path to ensure router is working
   React.useEffect(() => {
     console.log('App v2.5 - [DEPLOYMENT VERIFIED] Path:', location.pathname, 'isLandingPage:', isLandingPage, 'isProductPage:', isProductPage);
-  }, [location, normalizedPath, isLandingPage]);
+  }, [location, normalizedPath, isLandingPage, isProductPage]);
+
+  // --- CTO FIX (2026-12-08, hardened 2026-12-09): HEAD TAG DEDUPE --------------------
+  // react-helmet-async APPENDS its canonical/description/og tags instead of replacing the
+  // static data-react-helmet tags in index.html. Crawlers read the FIRST tag, so every
+  // Helmet page was serving TWO canonicals (static → "/" first, real self URL second) —
+  // Bing flagged it as missing title/description/H1 and Google risked consolidating
+  // landing pages into the homepage. Keep only the LAST tag of each kind (Helmet's /
+  // the page's), which is always the page-correct one, and force canonical to self.
+  // Imperative pages (setMeta) edit the single static tag in place → untouched.
+  // A one-shot timer loses races against Helmet's late updates (post fetches ~1-2s), so
+  // a MutationObserver re-runs the (idempotent) pass whenever <head> changes — it settles
+  // as soon as a pass makes no changes.
+  React.useEffect(() => {
+    const DUPLICATE_PRONE = [
+      'link[rel="canonical"]',
+      'meta[name="description"]',
+      'meta[name="robots"]',
+      'meta[property="og:title"]',
+      'meta[property="og:description"]',
+      'meta[property="og:url"]',
+      'meta[property="og:type"]',
+      'meta[property="og:image"]',
+      'meta[name="twitter:card"]',
+      'meta[name="twitter:title"]',
+      'meta[name="twitter:description"]',
+      'meta[name="twitter:image"]',
+    ];
+    const dedupe = () => {
+      for (const sel of DUPLICATE_PRONE) {
+        const nodes = Array.from(document.head.querySelectorAll(sel));
+        if (nodes.length > 1) nodes.slice(0, -1).forEach(n => n.remove());
+      }
+      // Canonical policy: exactly ONE, always self-referencing (regardless of how the
+      // user arrived — direct load, client-side nav, or query params). Pages with no
+      // canonical source of their own would otherwise keep the static "/" one.
+      const selfHref = `${window.location.origin}${window.location.pathname}`;
+      const canonicals = Array.from(document.head.querySelectorAll('link[rel="canonical"]'));
+      if (canonicals.length === 0) {
+        const link = document.createElement('link');
+        link.rel = 'canonical';
+        link.href = selfHref;
+        document.head.appendChild(link);
+      } else {
+        const keep = canonicals[canonicals.length - 1];
+        if (keep.getAttribute('href') !== selfHref) keep.setAttribute('href', selfHref);
+      }
+    };
+    const t = setTimeout(dedupe, 50);
+    let queued = false;
+    const observer = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      setTimeout(() => { queued = false; dedupe(); }, 0);
+    });
+    observer.observe(document.head, { childList: true });
+    return () => { clearTimeout(t); observer.disconnect(); };
+  }, [location.pathname]);
 
   // Global Redirect Handler (e.g. for Magic Links)
   React.useEffect(() => {

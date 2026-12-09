@@ -33,7 +33,7 @@ interface OpenRouterMessage {
   content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
 }
 
-const openrouterChat = async (messages: OpenRouterMessage[], model: string): Promise<string> => {
+const openrouterChat = async (messages: OpenRouterMessage[], model: string, timeoutMs = 55_000): Promise<string> => {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is missing in environment variables');
 
@@ -55,11 +55,21 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
     ...(withReasoning ? { reasoning: { effort: 'none' } } : {}),
   });
 
-  let res = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers,
-    body: buildBody(true),
-  });
+  // CTO FIX (E17, 2026-12-09): these fetches had NO timeout — DEADLINE_MS was only checked
+  // BETWEEN attempts, so one hung provider request stalled the entire chain and the UI
+  // spinner for minutes (until Vercel's 300s cap returned an HTML 504 the frontend couldn't
+  // parse). Abort a single attempt instead; the chain then moves to the next free provider.
+  const post = async (body: string) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      return await fetch(OPENROUTER_API_URL, { method: 'POST', headers, body, signal: ctl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let res = await post(buildBody(true));
 
   let bodyText = await res.text();
 
@@ -67,7 +77,7 @@ const openrouterChat = async (messages: OpenRouterMessage[], model: string): Pro
   // the param rather than burning a chain slot on a parameter mismatch.
   if (res.status === 400 && /reasoning/i.test(bodyText)) {
     console.warn(`[AI Service] '${model}' rejected the reasoning param — retrying without it.`);
-    res = await fetch(OPENROUTER_API_URL, { method: 'POST', headers, body: buildBody(false) });
+    res = await post(buildBody(false));
     bodyText = await res.text();
   }
 
@@ -141,7 +151,9 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
       for (let attempt = 0; attempt < 3; attempt++) {
         if (timeLeft() < 5_000) break;
         try {
-          const result = await openrouterChat(messages, model);
+          // Per-attempt timeout scales with the remaining chain deadline (E17).
+          const attemptTimeout = Math.max(5_000, Math.min(50_000, timeLeft() - 3_000));
+          const result = await openrouterChat(messages, model, attemptTimeout);
           console.log(`✅ OpenRouter model '${model}' succeeded on pass ${pass + 1} (${((Date.now() - startedAt) / 1000).toFixed(1)}s).`);
           return result;
         } catch (error: any) {
@@ -174,7 +186,7 @@ export const generateContentWithFallback = async (prompt: string, screenshot?: s
     for (const model of FREE_MODELS) {
       try {
         console.log(`[AI Service] Vision failed; trying text-only via '${model}'.`);
-        return await openrouterChat(textOnlyMessages, model);
+        return await openrouterChat(textOnlyMessages, model, Math.max(5_000, Math.min(50_000, timeLeft() - 3_000)));
       } catch (e: any) {
         lastError = e;
         errorLog.push(`vision-fallback/${model}: ${String(e.message).substring(0, 220)}`);

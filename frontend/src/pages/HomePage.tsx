@@ -21,6 +21,9 @@ const HomePage = () => {
       <CoreServices />
       <About />
       <Speaker />
+      {/* FAQ section removed 2026-12-09 (Jean's call): no FAQs on the homepage.
+          FAQPage schema now only ever comes from a post's own visible `## FAQ`
+          section (see BlogPost.tsx / blog-ssr.ts extractFaq). */}
       <Blog />
       <CTA />
     </>

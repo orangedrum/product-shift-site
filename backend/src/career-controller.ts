@@ -10,6 +10,10 @@ interface IngestionItem {
   sourceUrl?: string;
   documentTypeHint?: 'resume' | 'cover_letter' | 'linkedin_profile' | 'auto'; // Hint for AI
   label?: string; // Optional label for the item, e.g., filename
+  // CTO FIX (E-assetType): the Media tab sends the user's explicit type selection but this
+  // interface never declared it and the prompt never received it — the chosen type was
+  // silently ignored and everything was auto-detected.
+  assetType?: 'auto' | 'work_history' | 'case_study' | 'win' | 'skill' | 'talk' | 'writing_sample' | 'recommendation';
 }
 
 export const careerIngestHandler = async (req: Request, res: Response) => {
@@ -24,7 +28,7 @@ export const careerIngestHandler = async (req: Request, res: Response) => {
   try {
     // Loop through each item in the array
     for (const item of ingestionItems) {
-      let { rawData, sourceUrl, label, documentTypeHint } = item;
+      let { rawData, sourceUrl, label, documentTypeHint, assetType } = item;
       const role = (item as any).role || (req.body as any).role; // Robust role detection
 
       if (!rawData && !sourceUrl) {
@@ -75,23 +79,27 @@ export const careerIngestHandler = async (req: Request, res: Response) => {
           role, 
           label, 
           documentTypeHint, 
-          verifiedEmployers
+          verifiedEmployers,
+          assetType
         );
 
           const structuredData = await generateContentWithFallback(prompt);
           
-          // Robust JSON extraction
-          const jsonMatch = structuredData.match(/\{[\s\S]*\}/);
-          if (!jsonMatch) {
+          // CTO FIX (E12-class): tolerant extraction (balanced scan + truncation repair)
+          // instead of greedy regex + bare JSON.parse, which silently skipped the item.
+          const parsed = extractJsonObject(structuredData);
+          if (!parsed) {
             console.error('AI failed to produce valid JSON structure for item:', item);
             continue; // Skip to the next item if AI fails for this one
           }
           
-          const { assets } = JSON.parse(jsonMatch[0]) || { assets: [] };
+          const { assets } = parsed || { assets: [] };
 
           // Data Normalization
+          const forcedType = assetType && assetType !== 'auto' ? assetType : null; // CTO FIX: honor Jean's explicit Media-tab selection even if the model auto-detects differently
           const normalizedAssets = (assets || []).map((a: any) => ({
             ...a,
+            type: forcedType || a.type,
             description: (Array.isArray(a.description) ? (a.description as any[]) : [a.description]).filter((d: string) => typeof d === 'string' && d.length > 0),
             roi_metrics: Array.isArray(a.roi_metrics) ? a.roi_metrics : [],
             skills_demonstrated: Array.isArray(a.skills_demonstrated) ? a.skills_demonstrated : (a.story?.results?.metrics || []),
@@ -349,6 +357,69 @@ export const generatePitchHandler = async (req: Request, res: Response) => {
   }
 };
 
+// CTO FIX (E12, 2026-12-09): greedy `match(/\{[\s\S]*\}/)` + bare JSON.parse turned ANY
+// truncated or prose-wrapped AI reply into a 500 ("Sidekick failed to respond") — and
+// truncation is common: free models hit max_tokens mid-JSON on big drafts. This extracts
+// the first string-aware balanced object, then attempts truncation repair by closing the
+// containers that were left open.
+const extractJsonObject = (text: string): any | null => {
+  const tryParse = (s: string): any | null => {
+    try {
+      const v = JSON.parse(s);
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+    } catch { return null; }
+  };
+
+  const start = (text || '').indexOf('{');
+  if (start === -1) return null;
+
+  // Pass 1: string-aware balanced scan → the complete object, if the JSON finished.
+  let inStr = false, esc = false, depth = 0, end = -1;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  if (end !== -1) {
+    const v = tryParse(text.slice(start, end + 1));
+    if (v) return v;
+  }
+
+  // Pass 2: truncated output — rebuild the open-container stack and close it.
+  const raw = text.slice(start).trimEnd();
+  const open: string[] = [];
+  inStr = false; esc = false;
+  for (const c of raw) {
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (c === '{') open.push('}');
+    else if (c === '[') open.push(']');
+    else if (c === '}' || c === ']') open.pop();
+  }
+  const closers = open.slice().reverse().join('');
+  const candidates = [
+    raw + closers,
+    // dangling `"key":` or trailing comma left by the cut
+    raw.replace(/"(?:[^"\\]|\\.)*"\s*:\s*$/, '').replace(/,\s*$/, '') + closers,
+    // cut landed mid-string → close the string first, then the containers
+    (inStr ? raw + '"' : raw.replace(/[:,]\s*$/, '')) + closers,
+  ];
+  for (const c of candidates) {
+    const v = tryParse(c);
+    if (v) return v;
+  }
+
+  // Last resort: the old greedy match (works when the object is complete but wrapped).
+  const m = text.match(/\{[\s\S]*\}/);
+  return m ? tryParse(m[0]) : null;
+};
+
 export const sidekickChatHandler = async (req: Request, res: Response) => {
   const { message, currentResume } = req.body;
   if (!message) return res.status(400).json({ error: 'Message required' });
@@ -356,7 +427,14 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
   try {
     console.log(`💬 [SIDEKICK CHAT] User message: ${message}`);
     // 1. Fetch library context (FULL rows — we hydrate AI selections from DB truth below)
-    const { data: existingAssets } = await supabase.from('career_assets').select('*');
+    // CTO FIX (E11): the error was never checked — a Supabase failure silently produced an
+    // EMPTY library, the prompt then told the AI "Library is currently empty", the AI
+    // invented asset bodies/IDs, hydration no-oped, and the draft filled with hallucinated
+    // content. All with a "successful" response. Fail loudly instead.
+    const { data: existingAssets, error: libraryError } = await supabase.from('career_assets').select('*');
+    if (libraryError) {
+      throw new Error(`Could not load your asset library (${libraryError.message}) — try again in a moment.`);
+    }
     const libraryRows = existingAssets || [];
     const libraryById = new Map(libraryRows.map(a => [a.id, a]));
     const libraryContext = libraryRows
@@ -364,11 +442,15 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
       .join('\n');
 
     const aiResponse = await generateContentWithFallback(SIDEKICK_CHAT_PROMPT(message, libraryContext, currentResume));
-    const jsonMatch = aiResponse.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('AI failed to generate structured strategy.');
-    
-    const data = JSON.parse(jsonMatch[0]);
+    // CTO FIX (E12): use the tolerant extractor (balanced scan + truncation repair) —
+    // a bare JSON.parse here was the #1 source of intermittent 500s.
+    const data = extractJsonObject(aiResponse);
+    if (!data) throw new Error('The Sidekick returned an unreadable strategy (likely truncated). Send the message again — shorter drafts parse more reliably.');
     console.log('🤖 [SIDEKICK RESPONSE]:', JSON.stringify(data, null, 2));
+
+    // CTO FIX (E16): set when this request writes to career_assets, so the frontend knows
+    // to refresh the Vault (otherwise it shows ghost/duplicate cards after sidekick edits).
+    let libraryChanged = false;
 
     let reply = data.reply || "I'm not sure how to handle that request, but I'm always learning!";
     let suggestedAssets = data.suggestedAssets || [];
@@ -378,23 +460,31 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
     // the database. This stops hallucinated/dropped bullets and the lost is_foundational
     // flag (see .ai-rules.md §12) that made the three entry points fight each other.
     if (data.updatedResume && Array.isArray(data.updatedResume.assets)) {
+      data.updatedResume.assets = data.updatedResume.assets.map((a: any) => {
+        // CTO FIX (E13): models sometimes emit bare id strings (or {asset_id}) instead of
+        // full objects — those passed through unhydrated, the section filter matched
+        // nothing, and the Brag Engine preview rendered ZERO cards while assets.length > 0
+        // (so the wipe-guard below never fired). Resolve every known id to DB truth.
+        const id = typeof a === 'string' ? a : (a && (a.id || a.asset_id));
+        const dbAsset = id ? libraryById.get(id) : null;
+        if (dbAsset) {
+          return {
+            ...dbAsset,
+            is_foundational: !!dbAsset.is_foundational, // library tag is ground truth for tiering
+            description: Array.isArray(dbAsset.description) ? dbAsset.description : []
+          };
+        }
+        if (typeof a === 'string') return null; // unresolved id → drop; never render blank cards
+        return a; // brand-new asset not yet in the library (goes through the Review Queue)
+      }).filter(Boolean);
+
       // CTO FIX: WIPE GUARD — never let an empty AI rewrite destroy a non-empty draft.
+      // Runs AFTER hydration: an array of unresolvable ids also ends up empty here.
       const prevCount = currentResume?.assets?.length || 0;
       if (data.updatedResume.assets.length === 0 && prevCount > 0) {
         console.warn(`🛡️ [SIDEKICK] AI returned an EMPTY asset list for a draft with ${prevCount} assets — discarding the rewrite, keeping the reply.`);
         delete data.updatedResume;
       } else {
-        data.updatedResume.assets = data.updatedResume.assets.map((a: any) => {
-          const dbAsset = a && a.id ? libraryById.get(a.id) : null;
-          if (dbAsset) {
-            return {
-              ...dbAsset,
-              is_foundational: !!dbAsset.is_foundational, // library tag is ground truth for tiering
-              description: Array.isArray(dbAsset.description) ? dbAsset.description : []
-            };
-          }
-          return a; // brand-new asset not yet in the library (goes through the Review Queue)
-        });
         console.log(`🛡️ [SIDEKICK] Hydrated ${data.updatedResume.assets.length} draft assets from DB truth.`);
       }
     }
@@ -434,8 +524,9 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
         .in('id', data.remove_ids);
       
       if (removeError) throw removeError;
+      libraryChanged = true;
 
-      return res.json({ success: true, reply: `Successfully merged assets into "${updatedMaster.title}".`, suggestedAssets: [updatedMaster] });
+      return res.json({ success: true, reply: `Successfully merged assets into "${updatedMaster.title}".`, suggestedAssets: [updatedMaster], libraryChanged: true });
     }
 
     // Handle CRUD operations
@@ -446,6 +537,7 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
             const normalizedAsset = normalizeAsset(data.asset);
             const { data: newAsset, error: addError } = await supabase.from('career_assets').insert([normalizedAsset]).select().single();
             if (addError) throw addError;
+            libraryChanged = true;
             reply = `Successfully added "${newAsset.title}" (${newAsset.type}) to your library.`;
             // Ensure the new asset includes the ID for potential immediate updates
             data.asset.id = newAsset.id; 
@@ -459,6 +551,7 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
             const normalizedAsset = normalizeAsset(data.asset);
             const { data: updatedAsset, error: updateError } = await supabase.from('career_assets').update(normalizedAsset).eq('id', normalizedAsset.id).select().single();
             if (updateError) throw updateError;
+            libraryChanged = true;
             reply = `Successfully updated "${updatedAsset.title}" (${updatedAsset.type}) in your library.`;
             suggestedAssets = [updatedAsset];
           } else {
@@ -466,16 +559,30 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
           }
           break;
         case 'remove':
-          if (data.remove_criteria && (data.remove_criteria.id || (data.remove_criteria.title && data.remove_criteria.type))) {
-            let query = supabase.from('career_assets').delete();
-            if (data.remove_criteria.id) {
-              query = query.eq('id', data.remove_criteria.id);
-            } else if (data.remove_criteria.title && data.remove_criteria.type) {
-              query = query.eq('title', data.remove_criteria.title).eq('type', data.remove_criteria.type);
-            }
-            const { error: removeError } = await query;
+          // CTO FIX (E15): delete() with a title+type criteria can match MULTIPLE rows and
+          // PostgREST wipes them all — silently. Resolve the matches first and delete ONE,
+          // telling the user exactly which row went.
+          if (data.remove_criteria && data.remove_criteria.id) {
+            const { error: removeError } = await supabase.from('career_assets').delete().eq('id', data.remove_criteria.id);
             if (removeError) throw removeError;
-            reply = `Successfully removed asset from your library.`;
+            libraryChanged = true;
+            reply = `Removed that asset from your library.`;
+          } else if (data.remove_criteria && data.remove_criteria.title && data.remove_criteria.type) {
+            const { data: matches, error: matchError } = await supabase
+              .from('career_assets')
+              .select('id, title')
+              .eq('title', data.remove_criteria.title)
+              .eq('type', data.remove_criteria.type)
+              .limit(2);
+            if (matchError) throw matchError;
+            if (!matches || matches.length === 0) {
+              reply = `I couldn't find "${data.remove_criteria.title}" (${data.remove_criteria.type}) in your library — nothing was removed.`;
+            } else {
+              const { error: oneError } = await supabase.from('career_assets').delete().eq('id', matches[0].id);
+              if (oneError) throw oneError;
+              libraryChanged = true;
+              reply = `Removed "${matches[0].title}" from your library.${matches.length > 1 ? ` ⚠️ ${matches.length} entries matched that title — I removed only one; tell me which company/dates if you meant a different one.` : ''}`;
+            }
           } else {
             reply = "I understood you wanted to remove an asset, but couldn't find enough details (ID, or Title and Type). Can you be more specific?";
           }
@@ -487,7 +594,7 @@ export const sidekickChatHandler = async (req: Request, res: Response) => {
       }
     }
 
-    res.json({ success: true, reply, suggestedAssets, updatedResume: data.updatedResume });
+    res.json({ success: true, reply, suggestedAssets, updatedResume: data.updatedResume, libraryChanged });
 
   } catch (e: any) {
     console.error('❌ [SIDEKICK CHAT ERROR]:', e);

@@ -58,7 +58,11 @@ const Hero: React.FC<HeroProps> = ({
   return (
     <>
       <Helmet>
-        <link rel="canonical" href="https://www.theproductshift.com/" />
+        {/* CTO FIX (2026-12-08): this was hardcoded to "/" — every landing page rendering
+            Hero declared canonical → homepage, consolidating real pages into "/" (Bing
+            flagged the fallout). Self-referencing canonical now; matches the server-injected
+            head (blog-ssr.ts PAGE_SEO). */}
+        <link rel="canonical" href={`${window.location.origin}${window.location.pathname}`} />
         <script type="application/ld+json">
           {JSON.stringify(schemaData)}
         </script>

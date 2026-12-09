@@ -4,6 +4,31 @@ import { supabase } from '../lib/supabase';
 import { ArrowLeft, Calendar, Tag } from 'lucide-react';
 import { Helmet } from 'react-helmet-async';
 
+// FAQPage schema comes ONLY from the post's own visible `## FAQ` section (Jean's rule:
+// schema must match content on screen; homepage carries no FAQ). Server mirror lives in
+// backend/src/blog-ssr.ts — keep both in sync, like simpleMarkdownToHtml below.
+const extractFaq = (content = ''): Array<{ q: string; a: string }> => {
+  const idx = content.search(/^##+ *FAQ/mi);
+  if (idx === -1) return [];
+  const start = content.indexOf('\n', idx) + 1;
+  const rest = content.slice(start);
+  const end = rest.indexOf('\n---');
+  const body = end === -1 ? rest : rest.slice(0, end);
+  return [...body.matchAll(/\*\*(.+?)\*\*\s*\n([\s\S]*?)(?=\n\s*\n\s*\*\*|$)/g)]
+    .map(m => ({ q: m[1].trim(), a: m[2].replace(/\*+/g, '').replace(/\s+/g, ' ').trim() }))
+    .filter(p => p.q && p.a);
+};
+
+const buildFaqSchema = (items: Array<{ q: string; a: string }>) => ({
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: items.map(f => ({
+    '@type': 'Question',
+    name: f.q,
+    acceptedAnswer: { '@type': 'Answer', text: f.a },
+  })),
+});
+
 const BlogPost = () => {
   const { slug } = useParams<{ slug: string }>();
   const [post, setPost] = useState<any>(null);
@@ -20,10 +45,11 @@ const BlogPost = () => {
         line = line.replace(/!Cover Image/gi, '').trim();
         if (line === '') return null; // Skip empty lines
   
-        // Headers
-        if (line.startsWith('### ')) return `<h3>${line.substring(4)}</h3>`;
-        if (line.startsWith('## ')) return `<h2>${line.substring(3)}</h2>`;
-        if (line.startsWith('# ')) return `<h1>${line.substring(2)}</h1>`;
+        // Headers — demoted one level (2026-12-08): the post title hero is the page's
+        // single <h1>; markdown headings render beneath it (multi-H1 = SEO error).
+        if (line.startsWith('### ')) return `<h4>${line.substring(4)}</h4>`;
+        if (line.startsWith('## ')) return `<h3>${line.substring(3)}</h3>`;
+        if (line.startsWith('# ')) return `<h2>${line.substring(2)}</h2>`;
         
         // HR
         if (line.trim() === '---') return '<hr />';
@@ -111,6 +137,24 @@ const BlogPost = () => {
       document.querySelectorAll('script[data-ssr-jsonld]').forEach(n => n.remove());
     }, 0);
     return () => clearTimeout(t);
+  }, [post]);
+
+  // FAQPage for posts with a visible `## FAQ` section (AX pillar post). The server copy
+  // (marked data-ssr-jsonld) serves non-JS crawlers; this effect TAKES OVER so exactly
+  // one FAQPage exists in the rendered DOM — it removes any existing FAQPage first, owns
+  // its script by id, and removes it on unmount (schema must not outlive visible content).
+  useEffect(() => {
+    const items = extractFaq(post?.content || '');
+    if (!items.length) return;
+    document.querySelectorAll('script[type="application/ld+json"]').forEach(s => {
+      if (s.textContent.includes('FAQPage')) s.remove();
+    });
+    const script = document.createElement('script');
+    script.id = 'json-ld-faq-post';
+    script.type = 'application/ld+json';
+    script.text = JSON.stringify(buildFaqSchema(items));
+    document.head.appendChild(script);
+    return () => { script.remove(); };
   }, [post]);
 
   if (loading) {

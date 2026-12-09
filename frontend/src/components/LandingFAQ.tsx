@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 
 export const LandingFAQ: React.FC = () => {
@@ -45,6 +45,35 @@ export const LandingFAQ: React.FC = () => {
       a: "Absolutely. It's a great way to see what they are doing right (or wrong)." 
     }
   ];
+
+  // CTO (2026-12-08): emit FAQPage JSON-LD from the VISIBLE questions above. The shell's
+  // homepage FAQPage block used to ride along on every landing page (different questions
+  // than what's on screen = Google "content mismatch" error); it's now stripped server-side
+  // for landing routes and replaced here with a schema that matches the rendered content.
+  useEffect(() => {
+    const id = 'json-ld-faq-landing';
+    if (document.getElementById(id)) return;
+    const script = document.createElement('script');
+    script.id = id;
+    script.type = 'application/ld+json';
+    script.text = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: faqs.map(f => ({
+        '@type': 'Question',
+        name: f.q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          // The first answer is JSX (contains a link) — its readable text for schema.
+          text: typeof f.a === 'string'
+            ? f.a
+            : "Yes. You get one complete analysis with our 'Alex' persona for free. No credit card required.",
+        },
+      })),
+    });
+    document.head.appendChild(script);
+    return () => { script.remove(); };
+  }, []);
 
   return (
     <section className="bg-transparent py-24">
