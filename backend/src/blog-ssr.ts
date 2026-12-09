@@ -101,15 +101,50 @@ const injectHead = (shell: string, opts: {
   if (opts.robots) {
     html = html.replace('</head>', `<meta name="robots" content="${opts.robots}" /></head>`);
   }
+  // The shell's FAQPage block describes HOMEPAGE questions — on a post page that content
+  // isn't visible, which Google flags as a content mismatch. Strip it (kept on "/").
+  html = html.replace(
+    /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g,
+    (m: string, body: string) => (body.includes('"@type": "FAQPage"') ? '' : m)
+  );
   if (opts.jsonLd?.length) {
     const scripts = opts.jsonLd
       .filter(Boolean)
-      .map(j => `<script type="application/ld+json">${String(j).replace(/<\//g, '<\\/')}</script>`)
+      // data-ssr-jsonld: BlogPost removes this marker once Helmet owns the tag (one valid block)
+      .map(j => {
+        const json = typeof j === 'string' ? j : JSON.stringify(j);
+        return `<script type="application/ld+json" data-ssr-jsonld>${json.replace(/<\//g, '<\\/')}</script>`;
+      })
       .join('\n');
     html = html.replace('</head>', `${scripts}\n</head>`);
   }
   return html;
 };
+
+// Posts without a seo_schema (the auto-generated audits) still deserve a valid Article
+// block — built from the post's own fields so every published post is enhancement-eligible.
+const buildArticleSchema = (post: any, canonical: string): string => JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'Article',
+  headline: post.title,
+  ...(post.excerpt ? { description: post.excerpt } : {}),
+  url: canonical,
+  image: post.image_url || post.cover_image_url || 'https://www.theproductshift.com/social-share.png',
+  datePublished: (post.published_at || post.created_at || '').slice(0, 10) || undefined,
+  dateModified: (post.published_at || post.created_at || '').slice(0, 10) || undefined,
+  author: {
+    '@type': 'Person',
+    name: 'Jean Kaluza',
+    jobTitle: 'AI Experience (AX) Designer & Founder',
+    url: 'https://www.theproductshift.com',
+  },
+  publisher: {
+    '@type': 'Organization',
+    name: 'ProductShift',
+    logo: { '@type': 'ImageObject', url: 'https://www.theproductshift.com/logo.png' },
+  },
+  mainEntityOfPage: { '@type': 'WebPage', '@id': canonical },
+});
 
 // Replace the static fallback content inside #root with the article body.
 const injectBody = (shell: string, articleHtml: string): string => {
@@ -170,7 +205,7 @@ export const renderBlogPost = async (req: Request, res: Response) => {
       description: post.excerpt || '',
       canonical,
       ogType: 'article',
-      jsonLd: [post.seo_schema].filter(Boolean),
+      jsonLd: [post.seo_schema || buildArticleSchema(post, canonical)],
     });
     html = injectBody(html, articleHtml);
 

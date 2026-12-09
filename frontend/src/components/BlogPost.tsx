@@ -69,15 +69,27 @@ const BlogPost = () => {
     fetchPost();
   }, [slug]);
 
-  // Extract SEO data from content if it exists there but not in the column
+  // Extract SEO data from content if it exists there but not in the column.
+  // CTO FIX (2026-12-08): seo_schema is a TEXT column — returning it raw made
+  // JSON.stringify() emit a double-encoded JSON *string* ("{...}"), which Google rejects
+  // with "invalid top level element 'string'". Always parse to an object first.
   const getSeoData = () => {
-    if (post?.seo_schema) return post.seo_schema;
-    
+    const fromColumn = post?.seo_schema;
+    if (fromColumn) {
+      try {
+        const parsed = typeof fromColumn === 'string' ? JSON.parse(fromColumn) : fromColumn;
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch (e) {
+        console.error('seo_schema column failed to parse as JSON', e);
+      }
+    }
+
     if (post?.content) {
       const match = post.content.match(/```json\s*([\s\S]*?)\s*```/);
       if (match && post.content.includes('SEO Data (JSON-LD)')) {
         try {
-          return JSON.parse(match[1]);
+          const parsed = JSON.parse(match[1]);
+          if (parsed && typeof parsed === 'object') return parsed;
         } catch (e) {
           console.error('Failed to parse embedded SEO data', e);
         }
@@ -85,6 +97,21 @@ const BlogPost = () => {
     }
     return null;
   };
+
+  // The server-rendered copy of the JSON-LD (blog-ssr.ts, marked data-ssr-jsonld) is for
+  // non-JS crawlers. Once React + Helmet own the tag, remove it so exactly ONE valid
+  // Article block exists in Google's rendered DOM (duplicates = enhancement confusion).
+  // Only remove when the client actually injects its own block — otherwise (posts with no
+  // seo_schema) the server block is the ONLY one and must stay.
+  useEffect(() => {
+    if (!post) return;
+    const hasClientJsonLd = !!getSeoData();
+    if (!hasClientJsonLd) return;
+    const t = setTimeout(() => {
+      document.querySelectorAll('script[data-ssr-jsonld]').forEach(n => n.remove());
+    }, 0);
+    return () => clearTimeout(t);
+  }, [post]);
 
   if (loading) {
     return (
